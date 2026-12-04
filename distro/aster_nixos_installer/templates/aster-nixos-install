@@ -166,12 +166,14 @@ NIXPKGS_PATH="@aster-nixpkgs@"
 SYSTEM_CLOSURE=$(nix-build "${NIXPKGS_PATH}/nixos" -A system \
     --option extra-platforms "${NIX_SYSTEM}" \
     --argstr system "${NIX_SYSTEM}" \
+    -I "nixpkgs=${NIXPKGS_PATH}" \
     -I "nixos-config=${BUILD_DIR}/etc/nixos/configuration.nix" \
     "${COMMON_NIX_ARGS[@]}" \
     --no-out-link)
 
 export PATH=${PATH}:/run/current-system/sw/bin
 nixos-install --root ${BUILD_DIR} --no-root-passwd \
+    --channel "@aster-channel@" \
     --system "${SYSTEM_CLOSURE}" \
     "${COMMON_NIX_ARGS[@]}"
 
