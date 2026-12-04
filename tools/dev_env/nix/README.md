@@ -61,9 +61,8 @@ Review the lock diff, then run the validation commands below.
 If Nix reports that `nix-command` or `flakes` is disabled,
 add `--extra-experimental-features 'nix-command flakes'` to the command.
 
-The [OSDK Docker image](../../../osdk/tools/docker/Dockerfile)
-creates its `nixpkgs` and `nixos` channels from the locked revision when built.
-Updating `flake.lock` does not change the channels in published Docker images,
+The development Docker images do not configure `nix-channel` subscriptions.
+Updating `flake.lock` does not change the `nixpkgs` revision pinned in published Docker images,
 so rebuild the Docker image chain to pick up the new revision.
 The "Check nixpkgs source" step in the
 [Test Nix flake workflow](../../../.github/workflows/test_nix_flake.yml)
@@ -82,20 +81,38 @@ The shell omits klint, because no build or check target invokes it.
 ## Docker builds
 
 The [OSDK Docker image](../../../osdk/tools/docker/Dockerfile) installs Nix with flakes enabled,
-registers the `nixpkgs` and `nixos` channels from `flake.lock`,
-copies the flake files into `/usr/local/share/aster-nix`,
+copies `flake.nix`, `flake.lock`, and `tools/dev_env/nix` into `/usr/local/share/aster-nix`,
 and links [`install-aster-nix-pkg`](../install-aster-nix-pkg) into `/usr/local/bin`.
+It installs QEMU with `--gc` and a `/root/.cache/nix` cache mount.
+That keeps the full `nixpkgs` source tree and Nix fetcher cache out of `asterinas/osdk-dev`.
 Downstream Dockerfiles and container shells can run
 `install-aster-nix-pkg [--gc] <package> <dest>`
 to install any package defined under `tools/dev_env/nix` (such as `qemu` and `vdso`).
 The script pins each output under `/nix/var/nix/gcroots/` and links `<dest>` to it.
 
-Preserve those named roots when changing cleanup steps in the
-[prebuilt Nix packages Docker image](../docker/prebuilt-nix-packages/Dockerfile),
+The [prebuilt Nix packages Docker image](../docker/prebuilt-nix-packages/Dockerfile)
+evaluates [`distro/nixpkgs.nix`](../../../distro/nixpkgs.nix) against `flake.lock`
+to install `nixfmt`, `nixos-install-tools`, and `cachix`,
+and pins the locked `nixpkgs` source at `/nix/var/nix/gcroots/aster-nixpkgs`.
+It symlinks `/nix/var/nix/profiles/default/bin/nix*` and `cachix` into `/usr/local/bin/`
+so Nix and these utilities stay reachable under login shells and `sudo`.
+It also appends `nix-path = nixpkgs=<store-path>` to `/etc/nix/nix.conf`
+as the default `<nixpkgs>` lookup path.
+Users can override that default with `NIX_PATH`, `-I`, or user Nix configuration.
+`<nixpkgs>` resolves locally after garbage collection,
+though building packages with uncached dependencies may require network access or binary caches.
+
+Preserve those named roots under `/nix/var/nix/gcroots/`
+when changing cleanup steps in the prebuilt Nix packages Docker image,
 which removes automatic roots before building the test packages.
-Do not run garbage collection after the final `initramfs_pkgs`
-build or in downstream Dockerfiles.
+Do not run garbage collection after the final `initramfs_pkgs` build
+or in downstream Dockerfiles.
 That build leaves unrooted dependencies such as `stdenvNoCC` in the store for CI.
+
+[`aster-nixos-install`](../../../distro/aster_nixos_installer/templates/aster-nixos-install)
+passes its pinned `nixpkgs` source to `nix-build` (`-I nixpkgs`)
+and a channel directory pointing to it to `nixos-install --channel`,
+so disk image installation does not depend on host Nix channels.
 
 ## Validation
 

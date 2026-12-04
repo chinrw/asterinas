@@ -10,18 +10,28 @@ SHELL ["/bin/bash", "-c"]
 
 ARG DEBIAN_FRONTEND=noninteractive
 
-# Install Nix utilities.
-RUN nix-env -iA nixpkgs.nixfmt \
-    && nix-env -iA nixpkgs.nixos-install-tools \
-    && nix-env -iA cachix -f https://cachix.org/api/v1/install \
+COPY flake.lock /tmp/asterinas/
+COPY distro/nixpkgs.nix /tmp/asterinas/distro/nixpkgs.nix
+
+# Install Nix utilities and pin the `nixpkgs` source locked by `flake.lock`.
+#
+# - The named nixpkgs root keeps the source alive across per-architecture GCs and for `<nixpkgs>` lookups.
+# - `/usr/local/bin` symlinks keep Nix and these utilities reachable under login shells and `sudo`.
+# - Turning off `keep-derivations` for this single GC drops build-only `.drv` files from the layer.
+RUN --mount=type=cache,target=/root/.cache/nix \
+    nixpkgs_path="$(nix-instantiate --eval --strict --raw --expr \
+        'toString (import /tmp/asterinas/distro/nixpkgs.nix {}).path')" \
+    && ln -sfn "${nixpkgs_path}" /nix/var/nix/gcroots/aster-nixpkgs \
+    && printf 'nix-path = nixpkgs=%s\n' "${nixpkgs_path}" >> /etc/nix/nix.conf \
+    && nix-env -f /tmp/asterinas/distro/nixpkgs.nix -iA nixfmt nixos-install-tools cachix \
+    && ln -s /nix/var/nix/profiles/default/bin/nix* /nix/var/nix/profiles/default/bin/cachix /usr/local/bin/ \
     && rm -f /nix/var/nix/gcroots/auto/* \
-    && nix-collect-garbage -d
+    && nix-collect-garbage -d --option keep-derivations false
 
 #= Build Nix packages ======================================================
 
 COPY test/initramfs /tmp/asterinas/test/initramfs
-COPY distro/nixpkgs.nix /tmp/asterinas/distro/nixpkgs.nix
-COPY flake.nix flake.lock /tmp/asterinas/
+COPY flake.nix /tmp/asterinas/
 WORKDIR /tmp/asterinas/test/initramfs
 
 # Build aarch64 packages

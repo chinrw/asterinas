@@ -15,10 +15,18 @@ asterinas/osdk-dev -> asterinas/prebuilt-nix-packages ->asterinas/kernel-dev -> 
 ```
 
 `asterinas/osdk-dev` contains tools for building OSDK itself and developing
-OSDK-based kernels, including Nix with channels pinned to `flake.lock` and the
-QEMU built from the flake.
-The later Docker images add, respectively, Nix utilities and prebuilt test
-packages, Asterinas kernel-specific development tools, and agent tooling.
+OSDK-based kernels. It installs Nix with flakes enabled, the bundled flake
+files under `/usr/local/share/aster-nix`, `install-aster-nix-pkg`, and the
+QEMU built from the flake. None of the development Docker images configure
+`nix-channel` subscriptions. `asterinas/osdk-dev` also leaves the full
+`nixpkgs` source tree out of its Nix store.
+
+`asterinas/prebuilt-nix-packages` adds the Nix utilities (`cachix`, `nixfmt`,
+and `nixos-install-tools`) and pins the locked `nixpkgs` source for default
+`<nixpkgs>` lookups and per-architecture garbage collection. It also prebuilds
+the test packages and host benchmark clients. `asterinas/kernel-dev` and
+`asterinas/dev` add Asterinas kernel development tools (including the
+flake-built vDSO files) and agent tooling on top.
 
 ## Building Docker Images
 
