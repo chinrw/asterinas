@@ -1,54 +1,79 @@
 // SPDX-License-Identifier: MPL-2.0
 
 #define _GNU_SOURCE
+#include <err.h>
+#include <errno.h>
 #include <stdio.h>
-#include <unistd.h>
 #include <stdlib.h>
-#include <syscall.h>
-#include "../../common/test.h"
+#include <string.h>
+#include <sys/syscall.h>
+#include <unistd.h>
 
 #define FILENAME "/tmp/exec_test.stat"
 
-FN_SETUP(check_child_stat)
+static void check_proc_stat(const char *path, long expected_id)
 {
-	int pid = -1;
-	int exit_code = -1;
-	int pipefd = -1;
+	int id;
+	char comm[32];
+	FILE *file = fopen(path, "r");
 
-	FILE *file = CHECK_WITH(fopen(FILENAME, "r"), _ret != NULL);
-	CHECK_WITH(fscanf(file, "%d %d %d", &pid, &exit_code, &pipefd),
-		   _ret == 3);
-	CHECK(fclose(file));
-	CHECK(unlink(FILENAME));
+	if (!file)
+		err(EXIT_FAILURE, "open %s", path);
+	if (fscanf(file, "%d %31s", &id, comm) != 2)
+		errx(EXIT_FAILURE, "invalid format in %s", path);
+	if (id != expected_id || strcmp(comm, "(execve_mt_child)") != 0)
+		errx(EXIT_FAILURE,
+		     "%s: got %d %s, expected %ld (execve_mt_child)", path, id,
+		     comm, expected_id);
+	if (fclose(file) != 0)
+		err(EXIT_FAILURE, "close %s", path);
+}
 
-	CHECK_WITH(getpid(), _ret == pid);
-	CHECK_WITH(syscall(SYS_gettid), _ret == pid);
+static void check_fd_absent(const char *path)
+{
+	errno = 0;
+	int ret = access(path, F_OK);
+	if (ret != -1 || errno != ENOENT)
+		errx(EXIT_FAILURE,
+		     "access %s: got ret=%d errno=%s, expected ENOENT", path,
+		     ret, strerror(errno));
+}
+
+int main(void)
+{
+	int pid, exit_code, pipefd;
+	FILE *file = fopen(FILENAME, "r");
+
+	if (!file)
+		err(EXIT_FAILURE, "open %s", FILENAME);
+	if (fscanf(file, "%d %d %d", &pid, &exit_code, &pipefd) != 3)
+		errx(EXIT_FAILURE, "invalid contents of %s", FILENAME);
+	if (fclose(file) != 0)
+		err(EXIT_FAILURE, "close %s", FILENAME);
+	if (unlink(FILENAME) != 0)
+		err(EXIT_FAILURE, "unlink %s", FILENAME);
+
+	pid_t cur_pid = getpid();
+	if (cur_pid != pid)
+		errx(EXIT_FAILURE, "getpid: got %d, expected %d", cur_pid, pid);
+	long cur_tid = syscall(SYS_gettid);
+	if (cur_tid != pid)
+		errx(EXIT_FAILURE, "gettid: got %ld, expected %d", cur_tid,
+		     pid);
 
 	if (pipefd != 0) {
-		CHECK_WITH(access("/proc/self/fd/100", F_OK),
-			   _ret == -1 && errno == ENOENT);
-		CHECK_WITH(access("/proc/thread-self/fd/100", F_OK),
-			   _ret == -1 && errno == ENOENT);
-		CHECK_WITH(close(pipefd), _ret == -1 && errno == EBADF);
+		check_fd_absent("/proc/self/fd/100");
+		check_fd_absent("/proc/thread-self/fd/100");
+		errno = 0;
+		int ret = close(pipefd);
+		if (ret != -1 || errno != EBADF)
+			errx(EXIT_FAILURE,
+			     "close fd %d: got ret=%d errno=%s, expected EBADF",
+			     pipefd, ret, strerror(errno));
 	}
 
-	FILE *stat;
-	int id, flag;
+	check_proc_stat("/proc/self/stat", getpid());
+	check_proc_stat("/proc/thread-self/stat", syscall(SYS_gettid));
 
-	id = flag = -1;
-	CHECK_WITH(stat = fopen("/proc/self/stat", "r"), stat != NULL);
-	CHECK_WITH(fscanf(stat, "%d (execve_mt_child) %n", &id, &flag),
-		   _ret == 1);
-	CHECK(fclose(stat));
-	CHECK_WITH(getpid(), _ret == id && flag != -1);
-
-	id = flag = -1;
-	CHECK_WITH(stat = fopen("/proc/thread-self/stat", "r"), stat != NULL);
-	CHECK_WITH(fscanf(stat, "%d (execve_mt_child) %n", &id, &flag),
-		   _ret == 1);
-	CHECK(fclose(stat));
-	CHECK_WITH(syscall(SYS_gettid), _ret == id && flag != -1);
-
-	exit(exit_code);
+	return exit_code;
 }
-END_SETUP()
