@@ -17,7 +17,7 @@ on:
         description: "Per-round outer timeout in seconds"
         required: false
         type: string
-        default: "1500"
+        default: "2400"
 
 permissions:
   contents: read
@@ -36,8 +36,9 @@ env:
     set -euo pipefail
 
     RUNNER_TAG="${1:?runner tag required}"
-    ROUND_TIMEOUT="${ROUND_TIMEOUT_SEC:-1500}"
+    ROUND_TIMEOUT="${ROUND_TIMEOUT_SEC:-2400}"
     FORCE_SCHEME_CHECK="${FORCE_SCHEME_CHECK:-false}"
+    ANY_FAIL=0
     WORK_BASE="${RUNNER_TEMP}/diag-x86-bench-${RUNNER_TAG}"
     OUT_DIR="${WORK_BASE}/results"
     WT_ROOT="${WORK_BASE}/worktrees"
@@ -159,31 +160,36 @@ env:
     set -euo pipefail
     BENCH="$1"
     WT="$2"
+    GIT_DIR_SAFE="$3"
     echo "=== Container Env ==="
     date -u +%Y-%m-%dT%H:%M:%SZ
     uname -a
     qemu-system-x86_64 --version | head -n 1
     ls -l /dev/kvm /dev/net/tun /dev/vhost-net
     git config --global --add safe.directory "$WT"
+    git config --global --add safe.directory "$GIT_DIR_SAFE"
     git rev-parse HEAD
     rm -f result_*.json
 
-    # Sample TAP counters, live QEMU cmdlines, and thread schedstat inside the isolated container.
+    # Sample TAP counters, live QEMU cmdlines, and thread schedstat while QEMU runs.
     (
       while true; do
-        echo "=== $(date -u +%Y-%m-%dT%H:%M:%S.%3NZ) ==="
-        ip -s link show 2>/dev/null | grep -A5 -E 'tap[0-9]|br0|eth0' || true
-        for qpid in $(pgrep -x qemu-system-x86_64 2>/dev/null || true); do
-          cfile="/out/qemu_cmdline_pid${qpid}.txt"
-          if [[ ! -f "$cfile" && -r "/proc/${qpid}/cmdline" ]]; then
-            tr '\0' '\n' <"/proc/${qpid}/cmdline" >"$cfile" 2>/dev/null || true
-          fi
-          echo "qemu_pid=${qpid} schedstat=$(cat "/proc/${qpid}/schedstat" 2>/dev/null || echo na)"
-          for tid in /proc/"${qpid}"/task/*; do
-            [[ -d "$tid" ]] || continue
-            echo "  tid=$(basename "$tid") comm=$(cat "$tid/comm" 2>/dev/null) schedstat=$(cat "$tid/schedstat" 2>/dev/null)"
+        qpids="$(pgrep -x qemu-system-x86_64 2>/dev/null || true)"
+        if [[ -n "$qpids" ]]; then
+          echo "=== $(date -u +%Y-%m-%dT%H:%M:%S.%3NZ) ==="
+          ip -s link show 2>/dev/null | grep -A5 -E 'tap[0-9]|br0' || true
+          for qpid in $qpids; do
+            cfile="/out/qemu_cmdline_pid${qpid}.txt"
+            if [[ ! -f "$cfile" && -r "/proc/${qpid}/cmdline" ]]; then
+              tr '\0' '\n' <"/proc/${qpid}/cmdline" >"$cfile" 2>/dev/null || true
+            fi
+            echo "qemu_pid=${qpid} schedstat=$(cat "/proc/${qpid}/schedstat" 2>/dev/null || echo na)"
+            for tid in /proc/"${qpid}"/task/*; do
+              [[ -d "$tid" ]] || continue
+              echo "  tid=$(basename "$tid") comm=$(cat "$tid/comm" 2>/dev/null) schedstat=$(cat "$tid/schedstat" 2>/dev/null)"
+            done
           done
-        done
+        fi
         sleep 1
       done
     ) >/out/container_sample.log 2>&1 &
@@ -201,17 +207,18 @@ env:
       timeout --signal=TERM --kill-after=30 "$ROUND_TIMEOUT" \
         docker run --rm --privileged \
           --name "$cname" \
-          "${PROXY_DOCKER_ARGS[@]}" \
+          ${PROXY_DOCKER_ARGS[@]+"${PROXY_DOCKER_ARGS[@]}"} \
           -v /dev:/dev \
           -v "${GIT_COMMON_DIR}:${GIT_COMMON_DIR}:ro" \
-          -v "${WT}:${WT}" \
+          -v "${wt}:${wt}" \
           -v "${rdir}:/out" \
-          -w "$WT" \
-          "$IMAGE_REF" bash -c "$inner_script" -- "$bench" "$WT" \
+          -w "$wt" \
+          "$IMAGE_REF" bash -c "$inner_script" -- "$bench" "$wt" "$GIT_COMMON_DIR" \
           2>&1 | tee "${rdir}/bench.log" || rc=${PIPESTATUS[0]}
       echo "::endgroup::"
 
       docker rm -f "$cname" >/dev/null 2>&1 || true
+      [[ "$rc" -eq 0 ]] || ANY_FAIL=1
       {
         echo "host_uptime_after=$(uptime)"
         echo "exit_code=${rc}"
@@ -308,48 +315,13 @@ env:
 
     cat "${OUT_DIR}/summary.md"
     cat "${OUT_DIR}/summary.md" >>"$GITHUB_STEP_SUMMARY"
+    [[ "$ANY_FAIL" -eq 0 ]]
 
 jobs:
-  aba-selfhosted:
-    if: github.repository == 'chinrw/asterinas'
-    runs-on: [self-hosted, Linux, X64, asterinas-selfhost]
-    timeout-minutes: 180
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 100
-      - name: Run serial A/B/A on self-hosted runner
-        env:
-          FORCE_SCHEME_CHECK: ${{ inputs.force_scheme_check || false }}
-          ROUND_TIMEOUT_SEC: ${{ inputs.round_timeout_sec || '1500' }}
-        run: bash -c "$DIAG_DRIVER_SH" -- selfhosted
-      - name: Fix artifact ownership for upload
-        if: always()
-        run: |
-          WORK_BASE="${RUNNER_TEMP}/diag-x86-bench-selfhosted"
-          if [[ -d "${WORK_BASE}/results" ]]; then
-            docker run --rm -v "${WORK_BASE}/results:/res" "$IMAGE_REF" chown -R "$(id -u):$(id -g)" /res || true
-          fi
-      - name: Upload diagnostic artifacts
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: diag-x86-bench-selfhosted-${{ github.run_id }}
-          path: ${{ runner.temp }}/diag-x86-bench-selfhosted/results
-          if-no-files-found: warn
-      - name: Clean up temporary worktrees and root-owned build dirs
-        if: always()
-        run: |
-          WORK_BASE="${RUNNER_TEMP}/diag-x86-bench-selfhosted"
-          if [[ -d "$WORK_BASE" ]]; then
-            docker run --rm -v "${WORK_BASE}:/clean" "$IMAGE_REF" rm -rf /clean/worktrees || true
-            git worktree prune || true
-          fi
-
   aba-ubuntu-hosted:
     if: github.repository == 'chinrw/asterinas'
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 240
     steps:
       - name: Free host disk space and probe vhost_net
         run: |
@@ -364,7 +336,7 @@ jobs:
       - name: Run serial A/B/A on ubuntu-latest
         env:
           FORCE_SCHEME_CHECK: ${{ inputs.force_scheme_check || false }}
-          ROUND_TIMEOUT_SEC: ${{ inputs.round_timeout_sec || '1500' }}
+          ROUND_TIMEOUT_SEC: ${{ inputs.round_timeout_sec || '2400' }}
         run: bash -c "$DIAG_DRIVER_SH" -- ubuntu-hosted
       - name: Fix artifact ownership for upload
         if: always()
