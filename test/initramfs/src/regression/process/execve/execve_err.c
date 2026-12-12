@@ -482,6 +482,41 @@ FN_TEST(filesz_larger_than_memsz)
 }
 END_TEST()
 
+// Asterinas loads ELF segments and the vDSO into a fresh `Vmar` before the
+// point of no return and returns `ENOMEM` when `RLIMIT_AS` is exceeded.
+// Linux can fail after `begin_new_exec()` and terminate the process with
+// `SIGSEGV`, so this test is specific to Asterinas.
+#ifdef __asterinas__
+
+#include <sys/resource.h>
+
+static int do_execve_with_rlimit_as(rlim_t limit)
+{
+	struct rlimit old_rlim, rlim;
+	int ret, saved_errno;
+
+	CHECK(getrlimit(RLIMIT_AS, &old_rlim));
+	rlim = old_rlim;
+	rlim.rlim_cur = limit;
+	CHECK(setrlimit(RLIMIT_AS, &rlim));
+
+	ret = do_execve();
+	saved_errno = errno;
+
+	CHECK(setrlimit(RLIMIT_AS, &old_rlim));
+	errno = saved_errno;
+	return ret;
+}
+
+FN_TEST(execve_exceeds_rlimit_as)
+{
+	// One `PT_LOAD` page fits, leaving no room for the vDSO.
+	TEST_ERRNO(do_execve_with_rlimit_as(PAGE_SIZE), ENOMEM);
+}
+END_TEST()
+
+#endif /* __asterinas__ */
+
 // ==========================
 // Below are tests for ET_DYN
 // ==========================

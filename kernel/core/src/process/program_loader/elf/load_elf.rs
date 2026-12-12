@@ -70,11 +70,10 @@ pub(in crate::process::program_loader) fn load_elf_to_vmar(
     vmar.process_vm()
         .set_data_range(elf_mapped_info.data_range.clone());
 
-    // Map the vDSO and set the entry.
-    // Since the vDSO does not require being mapped to any specific address,
-    // the vDSO is mapped after the ELF file, heap, and stack.
+    // The vDSO needs no fixed address so it is mapped after fixed ELF segments,
+    // and before writing the initial stack so `AT_SYSINFO_EHDR` can record its base.
     #[cfg(not(target_arch = "loongarch64"))]
-    if let Some(vdso_text_base) = map_vdso_to_vmar(vmar) {
+    if let Some(vdso_text_base) = map_vdso_to_vmar(vmar)? {
         #[cfg(any(target_arch = "riscv64", target_arch = "aarch64"))]
         vmar.process_vm().set_vdso_base(vdso_text_base);
         aux_vec.set(AuxKey::AT_SYSINFO_EHDR, vdso_text_base as u64);
@@ -465,18 +464,23 @@ fn init_aux_vec(
     Ok(aux_vec)
 }
 
-/// Maps the vDSO VMO to the corresponding virtual memory address.
+/// Maps the vDSO VMO into `vmar` and returns its text segment base address.
+///
+/// Returns `Ok(None)` if the vDSO is unavailable,
+/// or `Err` if mapping the VMO or setting segment protections fails.
 #[cfg(not(target_arch = "loongarch64"))]
-fn map_vdso_to_vmar(vmar: &Vmar) -> Option<Vaddr> {
+fn map_vdso_to_vmar(vmar: &Vmar) -> Result<Option<Vaddr>> {
     use crate::vdso::{VDSO_VMO_LAYOUT, vdso_vmo};
 
-    let vdso_vmo = vdso_vmo()?;
+    let Some(vdso_vmo) = vdso_vmo() else {
+        return Ok(None);
+    };
 
     let options = vmar
         .new_map(VDSO_VMO_LAYOUT.size, VmPerms::empty())
         .vmo(vdso_vmo);
 
-    let vdso_vmo_base = options.build().unwrap();
+    let vdso_vmo_base = options.build()?;
     let vdso_data_base = vdso_vmo_base + VDSO_VMO_LAYOUT.data_segment_offset;
     let vdso_text_base = vdso_vmo_base + VDSO_VMO_LAYOUT.text_segment_offset;
 
@@ -485,12 +489,10 @@ fn map_vdso_to_vmar(vmar: &Vmar) -> Option<Vaddr> {
     vmar.protect(
         data_perms,
         vdso_data_base..(vdso_data_base + VDSO_VMO_LAYOUT.data_segment_size),
-    )
-    .unwrap();
+    )?;
     vmar.protect(
         text_perms,
         vdso_text_base..(vdso_text_base + VDSO_VMO_LAYOUT.text_segment_size),
-    )
-    .unwrap();
-    Some(vdso_text_base)
+    )?;
+    Ok(Some(vdso_text_base))
 }
