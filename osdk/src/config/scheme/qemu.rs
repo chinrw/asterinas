@@ -102,6 +102,36 @@ impl Qemu {
 
         self.args = joined.join(" ");
     }
+
+    pub(crate) fn check_prebuilt_args(&self) {
+        let args = shlex::split(&self.args).unwrap_or_else(|| {
+            error_msg!("Failed to parse QEMU arguments: {:?}", self.args);
+            process::exit(Errno::ParseMetadata as _);
+        });
+        let mut args = args.iter();
+        while let Some(arg) = args.next() {
+            let key = if arg.starts_with("--") {
+                &arg[1..]
+            } else {
+                arg.as_str()
+            };
+            // An option value such as a VM name can itself start with a dash.
+            if key == "-name" || SINGLE_VALUE_KEYS.contains(&key) || MULTI_VALUE_KEYS.contains(&key)
+            {
+                args.next();
+                continue;
+            }
+            let key = key.split('=').next().unwrap();
+            if key == "-daemonize" {
+                error_msg!("QEMU must stay in the foreground");
+                process::exit(Errno::ParseMetadata as _);
+            }
+            if NOT_ALLOWED_TO_SET_KEYS.contains(&key) {
+                error_msg!("`{arg}` conflicts with the kernel arguments");
+                process::exit(Errno::ParseMetadata as _);
+            }
+        }
+    }
 }
 
 impl QemuScheme {

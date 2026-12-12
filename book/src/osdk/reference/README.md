@@ -20,6 +20,7 @@ to define its precise behavior regarding
 how to run a kernel with QEMU.
 The `OSDK.toml` file should be placed
 in the same folder as the project's `Cargo.toml`.
+[Running a prebuilt kernel](commands/run-prebuilt.md) requires neither file.
 The [Manifest documentation](manifest.md)
 provides an introduction
 to all the available configuration options.

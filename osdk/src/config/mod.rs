@@ -6,6 +6,7 @@
 //! `RunConfig` and `TestConfig`. These `*Config` are used for `build`, `run` and `test` subcommand.
 
 pub mod manifest;
+pub(crate) mod prebuilt;
 pub mod scheme;
 pub mod unix_args;
 
@@ -88,7 +89,7 @@ fn apply_args_before_finalize(
         action_scheme.qemu = Some(QemuScheme::default());
     }
     if let Some(ref mut qemu) = action_scheme.qemu {
-        if let Some(path) = &args.qemu_exe {
+        if let Some(path) = &args.qemu.exe {
             let Ok(qemu_path) = path.canonicalize() else {
                 error_msg!(
                     "The QEMU path provided with argument `--qemu-exe` does not match any files."
@@ -100,31 +101,32 @@ fn apply_args_before_finalize(
         if let Some(bootdev_options) = &args.bootdev_append_options {
             qemu.bootdev_append_options = Some(bootdev_options.clone());
         }
-        if !args.qemu_daemons.is_empty() {
-            qemu.with_daemons = Some(
-                args.qemu_daemons
-                    .iter()
-                    .map(|command| {
-                        let mut parts = shlex::split(command).unwrap_or_else(|| {
-                            error_msg!("failed to parse QEMU daemon command `{command}`");
-                            process::exit(Errno::ParseMetadata as _);
-                        });
-                        if parts.is_empty() {
-                            error_msg!("QEMU daemon command cannot be empty");
-                            process::exit(Errno::ParseMetadata as _);
-                        }
-                        let path = parts.remove(0);
-                        DaemonScheme {
-                            path: PathBuf::from(path),
-                            args: parts,
-                        }
-                    })
-                    .collect(),
-            );
+        if !args.qemu.daemons.is_empty() {
+            qemu.with_daemons = Some(parse_daemons(&args.qemu.daemons));
         }
     }
 
     canonicalize_and_eval(action_scheme, workdir);
+}
+
+fn parse_daemons(commands: &[String]) -> Vec<DaemonScheme> {
+    commands
+        .iter()
+        .map(|command| {
+            let mut parts = shlex::split(command).unwrap_or_else(|| {
+                error_msg!("failed to parse QEMU daemon command `{command}`");
+                process::exit(Errno::ParseMetadata as _);
+            });
+            if parts.is_empty() {
+                error_msg!("QEMU daemon command cannot be empty");
+                process::exit(Errno::ParseMetadata as _);
+            }
+            DaemonScheme {
+                path: PathBuf::from(parts.remove(0)),
+                args: parts,
+            }
+        })
+        .collect()
 }
 
 fn canonicalize_and_eval(action_scheme: &mut ActionScheme, workdir: &PathBuf) {
@@ -204,7 +206,7 @@ pub fn eval(cwd: impl AsRef<Path>, s: &String) -> io::Result<String> {
 
 fn apply_args_after_finalize(action: &mut Action, args: &CommonArgs) {
     action.build.apply_common_args(args);
-    action.qemu.apply_qemu_args(&args.qemu_args);
+    action.qemu.apply_qemu_args(&args.qemu.args);
     if args.display_grub_menu {
         action.grub.display_grub_menu = true;
     }
