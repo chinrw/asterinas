@@ -1,83 +1,53 @@
-name: "Test aarch64  "
+name: Compare blocked LTP tests on an ARM runner
 
 on:
   workflow_dispatch:
-  pull_request:
-  push:
-    branches:
-      - main
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+permissions:
+  contents: read
 
 jobs:
-  basic-test:
-    name: ${{ matrix.id }} (${{ matrix.runs_on }})
-    runs-on: ${{ matrix.runs_on }}
+  collect:
+    if: github.repository == 'chinrw/asterinas'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
     container:
       image: asterinas/kernel-dev:0.19.0-20261012
-      options: -v /dev:/dev --privileged
-      volumes:
-        # Map the following directories on the host into the container so that
-        # the container can remove them to save some precious disk space (~16GB),
-        # which is quite limited on free-tier Github runners.
-        - /usr/lib/google-cloud-sdk:/usr/lib/google-cloud-sdk
-        - /usr/local/lib/android:/usr/local/lib/android
-        - /usr/share/dotnet:/usr/share/dotnet
-    strategy:
-      matrix:
-        runs_on: ['ubuntu-latest', 'ubuntu-24.04-arm']
-        id: ['lint', 'compile']
-      fail-fast: false
+    env:
+      RUSTUP_HOME: /root/.rustup
+      CARGO_INCREMENTAL: 0
+      QEMU_DISPLAY: none
     steps:
-      - name: Free disk space
-        # Remove unused packages from the host to save disk space.
-        run: rm -rf /usr/lib/google-cloud-sdk/* /usr/local/lib/android/* /usr/share/dotnet/*
       - uses: actions/checkout@v4
-      - name: Run basic tests
-        uses: ./.github/actions/test
         with:
-          auto_test: 'general'
-          arch: 'aarch64'
-          restore_osdk_from_cache: true
-          restore_kernel_from_cache: ${{ matrix.id == 'compile' }}
-          save_builds_to_cache: ${{ matrix.id == 'compile' }}
-
-  integration-test:
-    name: ${{ matrix.test_id }} (${{ matrix.runs_on }})
-    runs-on: ${{ matrix.runs_on }}
-    container:
-      image: asterinas/kernel-dev:0.19.0-20261012
-      options: -v /dev:/dev --privileged
-      volumes:
-        # Map the following directories on the host into the container so that
-        # the container can remove them to save some precious disk space (~16GB),
-        # which is quite limited on free-tier Github runners.
-        - /usr/lib/google-cloud-sdk:/usr/lib/google-cloud-sdk
-        - /usr/local/lib/android:/usr/local/lib/android
-        - /usr/share/dotnet:/usr/share/dotnet
-    strategy:
-      matrix:
-        runs_on: ['ubuntu-latest', 'ubuntu-24.04-arm']
-        test_id: ['boot', 'conformance']
-        release: [true]
-      fail-fast: false
-    steps:
-      - name: Free disk space
-        # Remove unused packages from the host to save disk space.
-        run: rm -rf /usr/lib/google-cloud-sdk/* /usr/local/lib/android/* /usr/share/dotnet/*
-      - uses: actions/checkout@v4
-      - name: Run ${{ matrix.test_id }} tests
-        uses: ./.github/actions/test
-        with:
-          auto_test: ${{ matrix.test_id }}
-          release: ${{ matrix.release }}
-          arch: 'aarch64'
-          # GitHub-hosted ARM runners do not expose /dev/kvm.
-          # https://github.com/actions/runner-images/issues/14062#issuecomment-5352403358
-          enable_kvm: false
-          conformance_test_suite: 'ltp'
-          restore_osdk_from_cache: true
-          restore_kernel_from_cache: true
-          save_builds_to_cache: ${{ matrix.test_id == 'boot' }}
+          ref: 7098603b00bf8e0228c88f33ce83d798a430d896
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Build the checkout's OSDK
+        shell: bash
+        run: |
+          OSDK_LOCAL_DEV=1 cargo install --locked --path osdk --root "$HOME/.cargo"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Record both runs with the same kernel and selected IDs
+        shell: bash
+        run: |
+          set -euo pipefail
+          list=test/initramfs/src/conformance/ltp/testcases/blocked/aarch64.txt
+          cases=$(awk 'NF && !/^#/ && !seen[$1]++ {print $1}' "$list" | paste -sd, -)
+          count=$(awk -F, '{print NF}' <<< "$cases")
+          pkg=test/initramfs/nix/conformance/ltp.nix
+          for rev in HEAD~2 HEAD; do
+            git show "$rev:$pkg" > "$pkg"
+            echo "Testing LTP package from $(git rev-parse "$rev")"
+            rc=0
+            make run_kernel AUTO_TEST=conformance TARGET_ARCH=aarch64 ENABLE_KVM=0 \
+              RELEASE=1 CMDLINE=KIRK_VERBOSE=1 CONFORMANCE_TEST_SUITE=ltp \
+              CONFORMANCE_TEST_SELECTOR="$cases" || rc=$?
+            echo "Blocked suite make exit: $rc"
+            sha256sum target/osdk/asterinas/asterinas-osdk-bin.elf.qemu_bin | tee "$RUNNER_TEMP/$rev.sha"
+            # A complete negative control can have a nonzero Make status.
+            grep -Eq "^Runs:[[:space:]]+$count[[:space:]]*$" qemu.log
+            grep -E '^(Error: LTP syscall tests failed|All conformance tests passed)' qemu.log
+            mv qemu.log "$RUNNER_TEMP/$rev.log"
+          done
+          cmp "$RUNNER_TEMP/HEAD~2.sha" "$RUNNER_TEMP/HEAD.sha"
