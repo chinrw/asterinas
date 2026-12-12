@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <sys/fcntl.h>
 
@@ -391,6 +392,35 @@ static int do_execve_fatal(void)
 	errno = get_syscall_errno(&regs);
 	return errno == 0 ? 0 : -1;
 }
+
+#endif /* __asterinas__ */
+
+#ifdef __asterinas__
+
+static int do_execve_with_rlimit_as(rlim_t limit)
+{
+	struct rlimit old_rlim, rlim;
+	int ret, saved_errno;
+
+	CHECK(getrlimit(RLIMIT_AS, &old_rlim));
+	rlim = old_rlim;
+	rlim.rlim_cur = limit;
+	CHECK(setrlimit(RLIMIT_AS, &rlim));
+
+	ret = do_execve();
+	saved_errno = errno;
+
+	CHECK(setrlimit(RLIMIT_AS, &old_rlim));
+	errno = saved_errno;
+	return ret;
+}
+
+FN_TEST(execve_exceeds_rlimit_as)
+{
+	// One PT_LOAD page fits, leaving no room for the vDSO.
+	TEST_ERRNO(do_execve_with_rlimit_as(PAGE_SIZE), ENOMEM);
+}
+END_TEST()
 
 #endif /* __asterinas__ */
 
