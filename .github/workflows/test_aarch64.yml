@@ -28,6 +28,17 @@ jobs:
         run: |
           OSDK_LOCAL_DEV=1 cargo install --locked --path osdk --root "$HOME/.cargo"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Drain the command output to EOF for this diagnosis
+        shell: bash
+        run: |
+          cat >> test/initramfs/src/conformance/ltp/build_ltp_package.sh <<'EOF'
+          channel="$TARGET_DIR/libkirk/channels/shell.py"
+          sed -i '/if not await self\._process_alive(proc):/{N;d;}' "$channel"
+          if ! grep -q '^                if not line:$' "$channel"; then
+              sed -i '/line = await proc.stdout.read(self.BUFFSIZE)/a\                if not line:\n                    break' "$channel"
+          fi
+          sha256sum "$channel"
+          EOF
       - name: Record both runs with the same kernel and selected IDs
         shell: bash
         run: |
