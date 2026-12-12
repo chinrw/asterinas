@@ -33,6 +33,19 @@ fn cli_run_help_message() {
 }
 
 #[test]
+fn cli_run_prebuilt() {
+    let output = cargo_osdk(["run-prebuilt", "--help"]).output().unwrap();
+    assert_success(&output);
+    assert_stdout_contains_msg(&output, "cargo osdk run-prebuilt [OPTIONS] --kernel <PATH>");
+    cargo_osdk(["run-prebuilt"]).assert().code(2);
+    for flag in ["--release", "--display-grub-menu", "--coverage"] {
+        cargo_osdk(["run-prebuilt", "--kernel", "kernel", flag])
+            .assert()
+            .code(2);
+    }
+}
+
+#[test]
 fn cli_test_help_message() {
     let output = cargo_osdk(["test", "-h"]).output().unwrap();
     assert_success(&output);

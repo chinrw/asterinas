@@ -6,6 +6,7 @@
 //! `RunConfig` and `TestConfig`. These `*Config` are used for `build`, `run` and `test` subcommand.
 
 pub mod manifest;
+pub(crate) mod prebuilt;
 pub mod scheme;
 pub mod unix_args;
 

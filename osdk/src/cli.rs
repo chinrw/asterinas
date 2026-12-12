@@ -7,7 +7,7 @@ use clap::{Args, Parser, ValueEnum, crate_version};
 use crate::{
     arch::Arch,
     commands::{
-        execute_build_command, execute_debug_command, execute_forwarded_command,
+        self, execute_build_command, execute_debug_command, execute_forwarded_command,
         execute_new_command, execute_profile_command, execute_run_command, execute_test_command,
     },
     config::{
@@ -44,6 +44,7 @@ pub fn main() {
                 run_args.gdb_server.as_deref(),
             );
         }
+        OsdkSubcommand::RunPrebuilt(args) => commands::execute_run_prebuilt_command(args),
         OsdkSubcommand::Debug(debug_args) => {
             execute_debug_command(
                 &load_config(&debug_args.common_args).run.build.profile,
@@ -90,6 +91,8 @@ pub enum OsdkSubcommand {
     Build(BuildArgs),
     #[command(about = "Run the kernel with a VMM")]
     Run(RunArgs),
+    #[command(about = "Run a prebuilt kernel directly with QEMU without building a project")]
+    RunPrebuilt(RunPrebuiltArgs),
     #[command(about = "Debug a remote target via GDB")]
     Debug(DebugArgs),
     #[command(about = "Profile a remote GDB debug target to collect stack traces for flame graph")]
@@ -230,6 +233,30 @@ pub(crate) struct QemuArgs {
         global = true
     )]
     pub daemons: Vec<String>,
+}
+
+#[derive(Args, Debug)]
+pub(crate) struct RunPrebuiltArgs {
+    /// Kernel file to load directly with QEMU
+    #[arg(long, value_name = "PATH")]
+    pub kernel: PathBuf,
+    /// Initial RAM disk to pass to QEMU
+    #[arg(long, value_name = "PATH")]
+    pub initramfs: Option<PathBuf>,
+    /// Complete kernel command line, passed verbatim
+    #[arg(long, value_name = "STRING")]
+    pub append: Option<String>,
+    /// Path to the OSDK manifest (defaults to OSDK.toml in the current directory, if present)
+    #[arg(long, value_name = "PATH")]
+    pub manifest_path: Option<PathBuf>,
+    /// Select a configuration scheme from the OSDK manifest
+    #[arg(long, value_name = "SCHEME")]
+    pub scheme: Option<String>,
+    /// Target architecture for the default QEMU executable
+    #[arg(long, value_name = "ARCH")]
+    pub target_arch: Option<Arch>,
+    #[command(flatten)]
+    pub qemu: QemuArgs,
 }
 
 #[derive(Debug, Parser)]
