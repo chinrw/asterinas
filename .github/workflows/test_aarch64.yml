@@ -33,6 +33,7 @@ jobs:
         run: |
           cat >> test/initramfs/src/conformance/ltp/build_ltp_package.sh <<'EOF'
           channel="$TARGET_DIR/libkirk/channels/shell.py"
+          chmod u+w "$TARGET_DIR/libkirk/channels"
           sed -i '/if not await self\._process_alive(proc):/{N;d;}' "$channel"
           if ! grep -q '^                if not line:$' "$channel"; then
               sed -i '/line = await proc.stdout.read(self.BUFFSIZE)/a\                if not line:\n                    break' "$channel"
