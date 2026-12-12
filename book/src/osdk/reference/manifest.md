@@ -20,6 +20,13 @@ If the crate-level manifest is found, OSDK uses it only.
 If the manifest is not found, OSDK will look into the
 workspace-level manifest.
 
+[`cargo osdk run-prebuilt`](commands/run-prebuilt.md) does not look for a Cargo workspace.
+It reads the file specified by `--manifest-path` or, by default,
+`OSDK.toml` in the current directory if present.
+It inherits the same manifest settings for the QEMU executable,
+arguments and host daemons as `run`, but ignores OSDK monitor and log settings.
+It takes all boot inputs from the command line.
+
 ## Configurations
 
 Below, you will find a comprehensive version of
@@ -236,7 +243,8 @@ can include any POSIX shell compliant separators.
     If the path is relative,
     it is relative to the manifest's enclosing directory.
 
-22. Special settings for running. Only take effect when running `cargo osdk run`.
+22. Settings for `cargo osdk run`.
+    `cargo osdk run-prebuilt` also uses `path`, `args` and `with_daemons` from `[run.qemu]`.
 
     By default, it inherits common options.
 
