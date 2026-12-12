@@ -179,16 +179,13 @@ impl<const ITEM_SIZE: usize> DynCpuLocalChunk<ITEM_SIZE> {
         }
     }
 
-    /// Gets the index of a dynamically-allocated CPU-local object
-    /// within the chunk.
+    /// Gets the slot index for a BSP virtual address `vaddr` within this chunk.
     ///
-    /// Returns `None` if the object does not belong to the chunk.
-    fn get_item_index<T>(&mut self, cpu_local: &CpuLocal<T, DynamicStorage<T>>) -> Option<usize> {
-        let vaddr = cpu_local.storage.0.as_ptr() as Vaddr;
-        let start_vaddr = self.start_vaddr();
-
-        let offset = vaddr.checked_sub(start_vaddr)?;
-        if offset > CHUNK_SIZE {
+    /// Returns `None` if `vaddr` lies outside `[start_vaddr, start_vaddr + CHUNK_SIZE)`.
+    /// When `vaddr` belongs to this chunk, it must be aligned to `ITEM_SIZE`.
+    fn get_item_index(&self, vaddr: Vaddr) -> Option<usize> {
+        let offset = vaddr.checked_sub(self.start_vaddr())?;
+        if offset >= CHUNK_SIZE {
             return None;
         }
 
@@ -204,7 +201,8 @@ impl<const ITEM_SIZE: usize> DynCpuLocalChunk<ITEM_SIZE> {
         &mut self,
         mut cpu_local: CpuLocal<T, DynamicStorage<T>>,
     ) -> Result<(), CpuLocal<T, DynamicStorage<T>>> {
-        let Some(index) = self.get_item_index(&cpu_local) else {
+        let vaddr = cpu_local.storage.0.as_ptr() as Vaddr;
+        let Some(index) = self.get_item_index(vaddr) else {
             return Err(cpu_local);
         };
 
@@ -253,5 +251,29 @@ impl<const ITEM_SIZE: usize> Drop for DynCpuLocalChunk<ITEM_SIZE> {
             // Leak the `segment` and panic.
             panic!("Dropping `DynCpuLocalChunk` while some CPU-local objects are still alive");
         }
+    }
+}
+
+#[cfg(ktest)]
+mod test {
+    use ostd_macros::ktest;
+
+    use super::*;
+
+    #[ktest]
+    fn chunk_excludes_end_address() {
+        const ITEM_SIZE: usize = 8;
+        let chunk = DynCpuLocalChunk::<ITEM_SIZE>::new().unwrap();
+        let start = chunk.start_vaddr();
+        let end = start + CHUNK_SIZE;
+
+        assert_eq!(chunk.get_item_index(start - ITEM_SIZE), None);
+        assert_eq!(chunk.get_item_index(start), Some(0));
+        assert_eq!(
+            chunk.get_item_index(end - ITEM_SIZE),
+            Some(CHUNK_SIZE / ITEM_SIZE - 1)
+        );
+        // On a single CPU, the next chunk's first slot can start exactly here.
+        assert_eq!(chunk.get_item_index(end), None);
     }
 }
