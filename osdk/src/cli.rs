@@ -205,6 +205,33 @@ pub struct RunArgs {
     pub common_args: CommonArgs,
 }
 
+#[derive(Args, Debug)]
+pub(crate) struct QemuArgs {
+    #[arg(
+        long = "qemu-exe",
+        help = "The QEMU executable file",
+        value_name = "FILE",
+        global = true
+    )]
+    pub exe: Option<PathBuf>,
+    #[arg(
+        long = "qemu-args",
+        require_equals = true,
+        help = "Extra arguments or overriding arguments for running QEMU",
+        value_name = "ARGS",
+        global = true
+    )]
+    pub args: Vec<String>,
+    #[arg(
+        long = "qemu-with-daemon",
+        require_equals = true,
+        help = "Host daemon to run alongside QEMU",
+        value_name = "COMMAND",
+        global = true
+    )]
+    pub daemons: Vec<String>,
+}
+
 #[derive(Debug, Parser)]
 pub struct DebugArgs {
     #[arg(
@@ -475,29 +502,8 @@ pub struct CommonArgs {
         global = true
     )]
     pub grub_boot_protocol: Option<BootProtocol>,
-    #[arg(
-        long = "qemu-exe",
-        help = "The QEMU executable file",
-        value_name = "FILE",
-        global = true
-    )]
-    pub qemu_exe: Option<PathBuf>,
-    #[arg(
-        long = "qemu-args",
-        require_equals = true,
-        help = "Extra arguments or overriding arguments for running QEMU",
-        value_name = "ARGS",
-        global = true
-    )]
-    pub qemu_args: Vec<String>,
-    #[arg(
-        long = "qemu-with-daemon",
-        require_equals = true,
-        help = "Host daemon to run alongside QEMU",
-        value_name = "COMMAND",
-        global = true
-    )]
-    pub qemu_daemons: Vec<String>,
+    #[command(flatten)]
+    pub qemu: QemuArgs,
     #[arg(
         long = "encoding",
         help = "Denote the encoding format for kernel self-decompression",

@@ -72,18 +72,16 @@ impl TomlManifest {
             process::exit(Errno::GetMetadata as _);
         };
 
-        // Running and testing configs should inherit from the global configs.
+        current_manifest.apply_inheritance();
         current_manifest
-            .default_scheme
-            .run_and_test_inherit_from_global();
+    }
 
-        // All the schemes should inherit from the default scheme.
-        for scheme in current_manifest.map.values_mut() {
+    pub(super) fn apply_inheritance(&mut self) {
+        self.default_scheme.run_and_test_inherit_from_global();
+        for scheme in self.map.values_mut() {
             scheme.run_and_test_inherit_from_global();
-            scheme.inherit(&current_manifest.default_scheme);
+            scheme.inherit(&self.default_scheme);
         }
-
-        current_manifest
     }
 
     /// Get the scheme given the scheme from the command line arguments.
