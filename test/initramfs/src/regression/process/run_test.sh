@@ -6,6 +6,7 @@ set -e
 
 if [ "$(uname -m)" = "x86_64" ]; then
     ./arch_prctl/fsgsbase
+    ./clone3/clone_settls
 fi
 
 ./clone3/clone_exit_signal

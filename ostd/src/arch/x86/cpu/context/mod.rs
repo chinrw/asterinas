@@ -9,10 +9,13 @@ use bitflags::bitflags;
 use ostd_pod::{FromZeros, IntoBytes};
 use spin::Once;
 use x86::bits64::segmentation::{rdfsbase, rdgsbase, swapgs, wrfsbase, wrgsbase};
-use x86_64::registers::{
-    control::{Cr0, Cr0Flags},
-    rflags::RFlags,
-    xcontrol::XCr0,
+use x86_64::{
+    VirtAddr,
+    registers::{
+        control::{Cr0, Cr0Flags},
+        rflags::RFlags,
+        xcontrol::XCr0,
+    },
 };
 
 use crate::{
@@ -113,7 +116,12 @@ pub struct FsBase(usize);
 
 impl FsBase {
     /// Creates a new `FsBase` with the given address.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `addr` is not canonical.
     pub fn new(addr: usize) -> Self {
+        assert!(VirtAddr::try_new(addr as u64).is_ok());
         Self(addr)
     }
 
@@ -130,7 +138,8 @@ impl FsBase {
 
     /// Loads this struct's FS base onto the CPU.
     pub fn load(&self) {
-        // SAFETY: Writing the user FS base does not affect kernel code.
+        // SAFETY: The stored base is canonical, and writing the user FS base
+        // does not affect kernel code.
         unsafe { wrfsbase(self.0 as u64) }
     }
 }
@@ -141,7 +150,12 @@ pub struct GsBase(usize);
 
 impl GsBase {
     /// Creates a new `GsBase` with the given address.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `addr` is not canonical.
     pub fn new(addr: usize) -> Self {
+        assert!(VirtAddr::try_new(addr as u64).is_ok());
         Self(addr)
     }
 
@@ -166,7 +180,8 @@ impl GsBase {
     pub fn load(&self, _guard: &DisabledLocalIrqGuard) {
         // SAFETY:
         // 1. In these steps, we have disabled the IRQ and are not using the kernel GS base.
-        // 2. Writing the user GS base does not affect kernel code.
+        // 2. The stored base is canonical, so `WRGSBASE` cannot fault between the swaps.
+        // 3. Writing the user GS base does not affect kernel code.
         unsafe {
             swapgs();
             wrgsbase(self.0 as u64);
