@@ -237,7 +237,7 @@ const GENERAL_PROTECTION_FAULT_VECTOR: usize = 13;
 
 /// Returns whether `addr` is a canonical address,
 /// i.e., whether its unimplemented high bits are copies of the highest implemented bit.
-const fn is_canonical_addr(addr: usize) -> bool {
+pub(in crate::arch) const fn is_canonical_addr(addr: usize) -> bool {
     const NR_UNIMPLEMENTED_BITS: u32 =
         usize::BITS - crate::arch::mm::PagingConsts::ADDRESS_WIDTH as u32;
 

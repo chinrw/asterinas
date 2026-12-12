@@ -3,11 +3,14 @@
 use alloc::borrow::Cow;
 use core::{num::NonZeroU64, sync::atomic::Ordering};
 
-#[cfg(target_arch = "x86_64")]
-use ostd::arch::cpu::context::{FsBase, GsBase};
 use ostd::{
     arch::cpu::context::UserContext, cpu::CpuId, mm::VmIo, sync::RwArc, task::Task,
     user::UserContextApi,
+};
+#[cfg(target_arch = "x86_64")]
+use ostd::{
+    arch::cpu::context::{FsBase, GsBase},
+    mm::MAX_USERSPACE_VADDR,
 };
 
 use super::{
@@ -220,10 +223,12 @@ impl CloneArgs {
                 ));
             }
 
-            if clone_flags.intersects(CloneFlags::CLONE_PIDFD | CloneFlags::CLONE_NEWUSER) {
+            if clone_flags.intersects(
+                CloneFlags::CLONE_PIDFD | CloneFlags::CLONE_NEWUSER | CloneFlags::CLONE_NEWPID,
+            ) {
                 return Err(errno!(
                     EINVAL,
-                    "`CLONE_THREAD` cannot be used together with `CLONE_PIDFD` or `CLONE_NEWUSER`"
+                    "`CLONE_THREAD` cannot be used together with `CLONE_PIDFD`, `CLONE_NEWUSER`, or `CLONE_NEWPID`"
                 ));
             }
         }
@@ -236,6 +241,15 @@ impl CloneArgs {
                 EINVAL,
                 "`CLONE_SIGHAND` without `CLONE_VM` is not valid"
             ));
+        }
+
+        // On x86-64, `CLONE_SETTLS` installs the FS base with the same userspace
+        // address restriction as `ARCH_SET_FS` (`EPERM` on out-of-range addresses).
+        // Reference: <https://man7.org/linux/man-pages/man2/arch_prctl.2.html>.
+        #[cfg(target_arch = "x86_64")]
+        if clone_flags.contains(CloneFlags::CLONE_SETTLS) && self.tls >= MAX_USERSPACE_VADDR as u64
+        {
+            return Err(errno!(EPERM, "fsbase must be a userspace address"));
         }
 
         // TODO: Support clone-family ptrace events and remove this check.
