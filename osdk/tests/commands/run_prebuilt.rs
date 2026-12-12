@@ -227,3 +227,59 @@ fn qemu_status_and_cleanup() {
         .unwrap();
     assert!(!Path::new("/proc").join(pid.to_string()).exists());
 }
+
+#[test]
+fn boot_read_only_kernel_without_toolchain() {
+    if util::is_tdx_enabled() {
+        eprintln!("Skipping direct kernel boot under Intel TDX");
+        return;
+    }
+
+    let build = tempfile::tempdir().unwrap();
+    util::cargo_osdk(["new", "--kernel", "hello"])
+        .current_dir(build.path())
+        .assert()
+        .success();
+    let project = build.path().join("hello");
+    util::edit_config_files(&project);
+    util::cargo_osdk([
+        "build",
+        "--boot-method",
+        "vmm-direct",
+        "--target-arch",
+        "x86_64",
+    ])
+    .current_dir(&project)
+    .env_remove("CARGO_TARGET_DIR")
+    .assert()
+    .success();
+
+    // Only the QEMU-ready ELF crosses from the build directory into the VM launch directory.
+    fs::write(project.join("src/lib.rs"), r#"compile_error!("rebuilt");"#).unwrap();
+    let run = tempfile::tempdir().unwrap();
+    let dir = run.path();
+    let kernel = dir.join("guest kernel");
+    let elf = project.join("target/osdk/hello/hello-osdk-bin.elf");
+    fs::copy(&elf, &kernel).unwrap();
+    fs::set_permissions(&kernel, fs::Permissions::from_mode(0o444)).unwrap();
+    fs::write(
+        dir.join("OSDK.toml"),
+        r#"[run.qemu]
+args = "-machine q35,kernel-irqchip=split -cpu Icelake-Server,+x2apic -m 512M -nographic -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04"
+"#,
+    )
+    .unwrap();
+    for program in ["bash", "qemu-system-x86_64"] {
+        symlink(which::which(program).unwrap(), dir.join(program)).unwrap();
+    }
+
+    let output = prebuilt(dir)
+        .env("PATH", dir)
+        .arg("--target-arch=x86_64")
+        .timeout(Duration::from_secs(120))
+        .assert()
+        .code(33);
+    util::assert_stdout_contains_msg(output.get_output(), "Hello world from guest kernel!");
+    assert!(fs::read(&elf).unwrap() == fs::read(&kernel).unwrap());
+    assert!(!dir.join("target").exists());
+}
