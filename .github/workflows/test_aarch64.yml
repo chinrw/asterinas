@@ -37,8 +37,8 @@ jobs:
           count=$(awk -F, '{print NF}' <<< "$cases")
           pkg=test/initramfs/nix/conformance/ltp.nix
           for rev in HEAD~2 HEAD; do
-            git show "$rev:$pkg" > "$pkg"
-            echo "Testing LTP package from $(git rev-parse "$rev")"
+            git -c safe.directory="$GITHUB_WORKSPACE" show "$rev:$pkg" > "$pkg"
+            echo "Testing LTP package from $(git -c safe.directory="$GITHUB_WORKSPACE" rev-parse "$rev")"
             rc=0
             make run_kernel AUTO_TEST=conformance TARGET_ARCH=aarch64 ENABLE_KVM=0 \
               RELEASE=1 CMDLINE=KIRK_VERBOSE=1 CONFORMANCE_TEST_SUITE=ltp \
