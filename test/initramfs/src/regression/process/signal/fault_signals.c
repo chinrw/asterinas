@@ -5,16 +5,16 @@
 
 #include "../../common/test.h"
 
-#define TEST_CHILD_RECEIVE_FAULT_SIGNAL(func, sig)                        \
-	pid = TEST_SUCC(fork());                                          \
-	if (pid == 0) {                                                   \
-		func();                                                   \
-		exit(EXIT_FAILURE);                                       \
-	}                                                                 \
-                                                                          \
-	TEST_RES(waitpid(pid, &status, 0), _ret == pid &&                 \
-						   WIFSIGNALED(status) && \
-						   WTERMSIG(status) == (sig));
+#define TEST_CHILD_RECEIVE_FAULT_SIGNAL(func, sig)       \
+	pid = ASSERT_SUCC(fork());                       \
+	if (pid == 0) {                                  \
+		func();                                  \
+		exit(EXIT_FAILURE);                      \
+	}                                                \
+                                                         \
+	ASSERT_RES(waitpid(pid, &status, 0),             \
+		   _ret == pid && WIFSIGNALED(status) && \
+			   WTERMSIG(status) == (sig));
 
 // This generates #OF. The kernel should respond with a SIGSEGV.
 static void generate_of(void)
@@ -29,7 +29,6 @@ FN_TEST(of_exception_to_sigsegv)
 
 	TEST_CHILD_RECEIVE_FAULT_SIGNAL(generate_of, SIGSEGV);
 }
-END_TEST()
 
 // This generates #SS. The kernel should respond with a SIGBUS.
 static void generate_ss(void)
@@ -49,7 +48,6 @@ FN_TEST(ss_exception_to_sigsegv)
 
 	TEST_CHILD_RECEIVE_FAULT_SIGNAL(generate_ss, SIGBUS);
 }
-END_TEST()
 
 static void try_generate_br_via_bound(void)
 {
@@ -81,7 +79,7 @@ FN_TEST(br_exception_cannot_be_generated)
 	// so it is callable only from Ring 0.
 	TEST_CHILD_RECEIVE_FAULT_SIGNAL(try_generate_br_via_int5, SIGSEGV);
 
-	pid = TEST_SUCC(fork());
+	pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
 		try_generate_br_via_mpx();
 		exit(EXIT_SUCCESS);
@@ -89,8 +87,7 @@ FN_TEST(br_exception_cannot_be_generated)
 
 	// "When Intel MPX is not enabled or not present, all Intel MPX
 	// instructions behave as NOP."
-	TEST_RES(waitpid(pid, &status, 0),
-		 _ret == pid && WIFEXITED(status) &&
-			 WEXITSTATUS(status) == EXIT_SUCCESS);
+	ASSERT_RES(waitpid(pid, &status, 0),
+		   _ret == pid && WIFEXITED(status) &&
+			   WEXITSTATUS(status) == EXIT_SUCCESS);
 }
-END_TEST()
