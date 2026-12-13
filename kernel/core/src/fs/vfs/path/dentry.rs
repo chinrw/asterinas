@@ -296,7 +296,7 @@ impl Dentry {
         self.this.upgrade().unwrap()
     }
 
-    /// Gets the corresponding unique `DentryKey`.
+    /// Gets the corresponding [`DentryKey`].
     pub(super) fn key(&self) -> DentryKey {
         DentryKey::new(self)
     }
@@ -1022,7 +1022,13 @@ impl Debug for Dentry {
     }
 }
 
-/// `DentryKey` is the unique identifier for the corresponding `Dentry`.
+/// A lookup key for a non-anonymous [`Dentry`].
+///
+/// A `DentryKey` is neither immutable nor globally unique across all live
+/// dentries.
+/// Concurrent renames update a dentry's name and parent,
+/// and an unlinked dentry held open can share a key with a recreated dentry
+/// at the same path.
 ///
 /// - For named dentries, it uses self's name and parent's pointer to form the key.
 /// - For the root dentry, it uses "/" and self's pointer to form the key.
@@ -1243,9 +1249,11 @@ fn write_lock_children_on_two_dentries<'a>(
     RwMutexWriteGuard<'a, DentryChildren>,
     RwMutexWriteGuard<'a, DentryChildren>,
 ) {
-    let this_key = this.key();
-    let other_key = other.key();
-    match this_key.cmp(&other_key) {
+    // Acquire both locks in ascending `Dentry` address order, which is stable
+    // and unique for live dentries (unlike `DentryKey`).
+    let this_addr = core::ptr::from_ref(this.inner).addr();
+    let other_addr = core::ptr::from_ref(other.inner).addr();
+    match this_addr.cmp(&other_addr) {
         core::cmp::Ordering::Less => {
             let this = this.children.write();
             let other = other.children.write();
@@ -1257,7 +1265,7 @@ fn write_lock_children_on_two_dentries<'a>(
             (this, other)
         }
         core::cmp::Ordering::Equal => {
-            unreachable!("two distinct DirDentry's with identical DentryKey")
+            unreachable!("write_lock_children_on_two_dentries called with the same DirDentry")
         }
     }
 }
