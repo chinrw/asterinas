@@ -147,24 +147,18 @@ impl LineDiscipline {
 
         // Canonical mode
 
-        if ch == self.termios.special_char(CCtrlCharId::VKILL) {
-            // Erase current line
-            self.current_line.drain();
-        }
-
-        if ch == self.termios.special_char(CCtrlCharId::VERASE) {
+        if is_special_char(ch, CCtrlCharId::VERASE, &self.termios) {
             // Type backspace
             self.current_line.backspace();
-        }
-
-        if is_line_terminator(ch, &self.termios) {
+        } else if is_special_char(ch, CCtrlCharId::VKILL, &self.termios) {
+            // Erase current line
+            self.current_line.drain();
+        } else if is_line_terminator(ch, &self.termios) {
             // A new line is met. Move all bytes in `current_line` to `read_buffer`.
             // Note that `unwrap()` below won't fail because we checked `is_full()` above.
             self.flush_line().unwrap();
             self.read_buffer.push(ch).unwrap();
-        }
-
-        if is_printable_char(ch) {
+        } else if is_printable_char(ch) {
             // Printable character
             self.current_line.push_char(ch);
         }
@@ -177,7 +171,7 @@ impl LineDiscipline {
         match ch {
             b'\n' => echo_callback(b"\n"),
             b'\r' => echo_callback(b"\r\n"),
-            ch if ch == self.termios.special_char(CCtrlCharId::VERASE) => {
+            ch if is_special_char(ch, CCtrlCharId::VERASE, &self.termios) => {
                 // The driver should erase the current character
                 echo_callback(b"\x08");
             }
@@ -285,16 +279,26 @@ impl LineDiscipline {
     }
 }
 
+/// Returns whether `ch` matches the configured special character `id`.
+///
+/// A special character whose value is `_POSIX_VDISABLE` (`0`) is disabled, so NUL
+/// input must not match it.
+///
+/// Reference: <https://elixir.bootlin.com/linux/v7.1/source/drivers/tty/n_tty.c#L1831>
+fn is_special_char(ch: u8, id: CCtrlCharId, termios: &CTermios) -> bool {
+    ch != b'\0' && ch == termios.special_char(id)
+}
+
 fn is_line_terminator(ch: u8, termios: &CTermios) -> bool {
     if ch == b'\n'
-        || ch == termios.special_char(CCtrlCharId::VEOF)
-        || ch == termios.special_char(CCtrlCharId::VEOL)
+        || is_special_char(ch, CCtrlCharId::VEOF, termios)
+        || is_special_char(ch, CCtrlCharId::VEOL, termios)
     {
         return true;
     }
 
     if termios.local_flags().contains(CLocalFlags::IEXTEN)
-        && ch == termios.special_char(CCtrlCharId::VEOL2)
+        && is_special_char(ch, CCtrlCharId::VEOL2, termios)
     {
         return true;
     }
@@ -303,7 +307,7 @@ fn is_line_terminator(ch: u8, termios: &CTermios) -> bool {
 }
 
 fn is_eof(ch: u8, termios: &CTermios) -> bool {
-    ch == termios.special_char(CCtrlCharId::VEOF)
+    ch != b'\n' && is_special_char(ch, CCtrlCharId::VEOF, termios)
 }
 
 fn is_printable_char(ch: u8) -> bool {
@@ -319,19 +323,18 @@ fn is_ctrl_char(ch: u8) -> bool {
 }
 
 fn char_to_signal(ch: u8, termios: &CTermios) -> Option<SigNum> {
-    // A special character whose value is `_POSIX_VDISABLE` is disabled, so NUL input must not
-    // match one.
-    //
-    // Reference: <https://elixir.bootlin.com/linux/v7.1/source/drivers/tty/n_tty.c#L1831>
-    if ch == b'\0' || !termios.local_flags().contains(CLocalFlags::ISIG) {
+    if !termios.local_flags().contains(CLocalFlags::ISIG) {
         return None;
     }
 
-    match ch {
-        ch if ch == termios.special_char(CCtrlCharId::VINTR) => Some(SIGINT),
-        ch if ch == termios.special_char(CCtrlCharId::VQUIT) => Some(SIGQUIT),
-        ch if ch == termios.special_char(CCtrlCharId::VSUSP) => Some(SIGTSTP),
-        _ => None,
+    if is_special_char(ch, CCtrlCharId::VINTR, termios) {
+        Some(SIGINT)
+    } else if is_special_char(ch, CCtrlCharId::VQUIT, termios) {
+        Some(SIGQUIT)
+    } else if is_special_char(ch, CCtrlCharId::VSUSP, termios) {
+        Some(SIGTSTP)
+    } else {
+        None
     }
 }
 

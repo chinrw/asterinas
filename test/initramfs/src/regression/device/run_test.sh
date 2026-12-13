@@ -11,6 +11,7 @@ set -e
 ./drm/kms_resources
 ./drm/master
 
+./pty/canonical_special_chars
 ./pty/close_pty
 ./pty/open_ptmx
 ./pty/open_pty
