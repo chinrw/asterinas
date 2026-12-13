@@ -288,7 +288,7 @@ impl Dentry {
         self.this.upgrade().unwrap()
     }
 
-    /// Gets the corresponding unique `DentryKey`.
+    /// Gets the corresponding `DentryKey`.
     pub(super) fn key(&self) -> DentryKey {
         DentryKey::new(self)
     }
@@ -1014,7 +1014,11 @@ impl Debug for Dentry {
     }
 }
 
-/// `DentryKey` is the unique identifier for the corresponding `Dentry`.
+/// `DentryKey` identifies a `(parent, name)` slot for a `Dentry`.
+///
+/// It is not immutable or globally unique across all live dentries: concurrent
+/// renames update a dentry's name and parent, and an unlinked dentry still held
+/// open can share a key with a newly created dentry at the same path.
 ///
 /// - For named dentries, it uses self's name and parent's pointer to form the key.
 /// - For the root dentry, it uses "/" and self's pointer to form the key.
@@ -1235,9 +1239,13 @@ fn write_lock_children_on_two_dentries<'a>(
     RwMutexWriteGuard<'a, DentryChildren>,
     RwMutexWriteGuard<'a, DentryChildren>,
 ) {
-    let this_key = this.key();
-    let other_key = other.key();
-    match this_key.cmp(&other_key) {
+    // Order locks by the `Dentry` address rather than `DentryKey`: a dentry's
+    // address is immutable and unique across live dentries, whereas `DentryKey`
+    // can change under concurrent renames and can collide between an unlinked
+    // directory and a newly created one at the same path.
+    let this_addr = core::ptr::from_ref(this.inner).addr();
+    let other_addr = core::ptr::from_ref(other.inner).addr();
+    match this_addr.cmp(&other_addr) {
         core::cmp::Ordering::Less => {
             let this = this.children.write();
             let other = other.children.write();
@@ -1249,7 +1257,7 @@ fn write_lock_children_on_two_dentries<'a>(
             (this, other)
         }
         core::cmp::Ordering::Equal => {
-            unreachable!("two distinct DirDentry's with identical DentryKey")
+            unreachable!("write_lock_children_on_two_dentries called with the same DirDentry")
         }
     }
 }
