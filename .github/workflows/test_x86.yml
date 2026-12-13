@@ -4,17 +4,6 @@ on:
 permissions:
   contents: read
 jobs:
-  linux:
-    if: github.repository == 'chinrw/asterinas'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 35
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 6
-          persist-credentials: false
-      - name: Sample Linux PTYs and a disposable Linux guest
-        run: bash tools/tty-sample/linux.sh
   asterinas:
     if: github.repository == 'chinrw/asterinas'
     runs-on: ubuntu-latest
@@ -31,10 +20,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 6
+          fetch-depth: 1
           persist-credentials: false
-      - name: Build matched terminal cases
-        run: python3 tools/tty-sample/make_probes.py
       - uses: ./.github/actions/test
         with:
           auto_test: regression
