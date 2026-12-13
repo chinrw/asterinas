@@ -3,6 +3,7 @@
 #define _GNU_SOURCE
 
 #include <stdlib.h>
+#include <signal.h>
 #include <unistd.h>
 #include <fcntl.h>
 #include <sys/mman.h>
@@ -134,6 +135,181 @@ FN_TEST(proc_mem_local)
 	TEST_SUCC(close(proc_mem_fd));
 	TEST_SUCC(munmap(addr1, PAGE_SIZE));
 	TEST_SUCC(munmap(addr2, PAGE_SIZE));
+	TEST_SUCC(unlink(FILE_NAME));
+}
+END_TEST()
+
+static int run_child_expecting_sigsegv(void (*fn)(int ready_fd))
+{
+	int ready_pipe[2];
+	CHECK(pipe(ready_pipe));
+
+	pid_t child = CHECK(fork());
+	if (child == 0) {
+		CHECK(close(ready_pipe[0]));
+		fn(ready_pipe[1]);
+		_exit(EXIT_FAILURE);
+	}
+	CHECK(close(ready_pipe[1]));
+
+	char marker = 0;
+	ssize_t nread = read(ready_pipe[0], &marker, 1);
+	CHECK(close(ready_pipe[0]));
+
+	int status = 0;
+	CHECK_WITH(wait4(child, &status, 0, NULL), _ret == child);
+
+	if (nread != 1 || marker != 'R') {
+		return -1;
+	}
+	if (!WIFSIGNALED(status) || WTERMSIG(status) != SIGSEGV) {
+		return -2;
+	}
+	return 0;
+}
+
+static void proc_mem_prot_none_and_direct_access(int ready_fd, int do_write)
+{
+	void *addr = CHECK_WITH(mmap(NULL, PAGE_SIZE, PROT_NONE,
+				     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0),
+				_ret != MAP_FAILED);
+	int mem_fd = CHECK(open("/proc/self/mem", O_RDWR));
+
+	char buf[32];
+	memset(buf, 0xaa, sizeof(buf));
+	CHECK_WITH(pread(mem_fd, buf, 16, (off_t)(uintptr_t)addr), _ret == 16);
+	for (size_t i = 0; i < 16; i++) {
+		CHECK_WITH(buf[i], _ret == 0);
+	}
+
+	// Second read hits the already-mapped `PROT_NONE` page.
+	memset(buf, 0xbb, sizeof(buf));
+	CHECK_WITH(pread(mem_fd, buf, 16, (off_t)(uintptr_t)addr), _ret == 16);
+	for (size_t i = 0; i < 16; i++) {
+		CHECK_WITH(buf[i], _ret == 0);
+	}
+
+	size_t new_len = strlen(NEW_STR) + 1;
+	CHECK_WITH(pwrite(mem_fd, NEW_STR, new_len, (off_t)(uintptr_t)addr),
+		   _ret == (ssize_t)new_len);
+	CHECK_WITH(pread(mem_fd, buf, new_len, (off_t)(uintptr_t)addr),
+		   _ret == (ssize_t)new_len);
+	CHECK_WITH(memcmp(buf, NEW_STR, new_len), _ret == 0);
+	CHECK(close(mem_fd));
+
+	// Notify the parent only after all pre-fault checks succeed so an
+	// unexpected early SIGSEGV cannot pass the test.
+	CHECK_WITH(write(ready_fd, "R", 1), _ret == 1);
+	CHECK(close(ready_fd));
+
+	// Direct userspace access must still fault with SIGSEGV.
+	if (do_write) {
+		*(volatile char *)addr = 'Z';
+	} else {
+		volatile char ch = *(volatile char *)addr;
+		(void)ch;
+	}
+}
+
+static void proc_mem_prot_none_direct_read(int ready_fd)
+{
+	proc_mem_prot_none_and_direct_access(ready_fd, 0);
+}
+
+static void proc_mem_prot_none_direct_write(int ready_fd)
+{
+	proc_mem_prot_none_and_direct_access(ready_fd, 1);
+}
+
+static void proc_mem_readonly_private_and_direct_write(int ready_fd, int prot,
+						       int prefault)
+{
+	int fd = CHECK(open(FILE_NAME, O_RDONLY));
+	void *addr = CHECK_WITH(mmap(NULL, PAGE_SIZE, prot, MAP_PRIVATE, fd, 0),
+				_ret != MAP_FAILED);
+	if (prefault) {
+		CHECK_WITH(memcmp(addr, ORIG_STR, strlen(ORIG_STR)), _ret == 0);
+	}
+
+	int mem_fd = CHECK(open("/proc/self/mem", O_RDWR));
+	size_t new_len = strlen(NEW_STR) + 1;
+	CHECK_WITH(pwrite(mem_fd, NEW_STR, new_len, (off_t)(uintptr_t)addr),
+		   _ret == (ssize_t)new_len);
+	CHECK_WITH(memcmp(addr, NEW_STR, new_len), _ret == 0);
+
+	// A second forced write reuses the already-COWed private page while
+	// preserving read-only userspace protection.
+	const char *updated = "SECOND__";
+	CHECK_WITH(pwrite(mem_fd, updated, new_len, (off_t)(uintptr_t)addr),
+		   _ret == (ssize_t)new_len);
+	CHECK(close(mem_fd));
+	CHECK_WITH(memcmp(addr, updated, new_len), _ret == 0);
+
+	char filebuf[32] = { 0 };
+	CHECK_WITH(pread(fd, filebuf, strlen(ORIG_STR), 0),
+		   _ret == (ssize_t)strlen(ORIG_STR));
+	CHECK_WITH(memcmp(filebuf, ORIG_STR, strlen(ORIG_STR)), _ret == 0);
+	CHECK(close(fd));
+
+	CHECK_WITH(write(ready_fd, "R", 1), _ret == 1);
+	CHECK(close(ready_fd));
+
+	// Forced writes must not grant writable permissions to userspace.
+	*(volatile char *)addr = 'Z';
+}
+
+static void proc_mem_ro_prefault_direct_write(int ready_fd)
+{
+	proc_mem_readonly_private_and_direct_write(ready_fd, PROT_READ, 1);
+}
+
+static void proc_mem_rx_unfaulted_direct_write(int ready_fd)
+{
+	proc_mem_readonly_private_and_direct_write(ready_fd,
+						   PROT_READ | PROT_EXEC, 0);
+}
+
+FN_TEST(proc_mem_prot_none_and_ro_preserved)
+{
+	int fd = TEST_SUCC(open(FILE_NAME, O_RDWR | O_CREAT | O_TRUNC, 0600));
+	TEST_SUCC(ftruncate(fd, PAGE_SIZE));
+	TEST_SUCC(write(fd, ORIG_STR, strlen(ORIG_STR) + 1));
+	TEST_SUCC(close(fd));
+
+	TEST_RES(run_child_expecting_sigsegv(proc_mem_prot_none_direct_read),
+		 _ret == 0);
+	TEST_RES(run_child_expecting_sigsegv(proc_mem_prot_none_direct_write),
+		 _ret == 0);
+	TEST_RES(run_child_expecting_sigsegv(proc_mem_ro_prefault_direct_write),
+		 _ret == 0);
+	TEST_RES(
+		run_child_expecting_sigsegv(proc_mem_rx_unfaulted_direct_write),
+		_ret == 0);
+
+	// A shared PROT_NONE mapping on a read-only fd allows forced reads via
+	// `/proc/self/mem` but rejects forced writes without mutating the file.
+	fd = TEST_SUCC(open(FILE_NAME, O_RDONLY));
+	void *shared_none =
+		TEST_SUCC(mmap(NULL, PAGE_SIZE, PROT_NONE, MAP_SHARED, fd, 0));
+	int mem_fd = TEST_SUCC(open("/proc/self/mem", O_RDWR));
+
+	char buf[32] = { 0 };
+	TEST_RES(pread(mem_fd, buf, strlen(ORIG_STR),
+		       (off_t)(uintptr_t)shared_none),
+		 _ret == (ssize_t)strlen(ORIG_STR) &&
+			 memcmp(buf, ORIG_STR, strlen(ORIG_STR)) == 0);
+	TEST_ERRNO(pwrite(mem_fd, NEW_STR, strlen(NEW_STR),
+			  (off_t)(uintptr_t)shared_none),
+		   EIO);
+
+	memset(buf, 0, sizeof(buf));
+	TEST_RES(pread(fd, buf, strlen(ORIG_STR), 0),
+		 _ret == (ssize_t)strlen(ORIG_STR) &&
+			 memcmp(buf, ORIG_STR, strlen(ORIG_STR)) == 0);
+
+	TEST_SUCC(close(mem_fd));
+	TEST_SUCC(munmap(shared_none, PAGE_SIZE));
+	TEST_SUCC(close(fd));
 	TEST_SUCC(unlink(FILE_NAME));
 }
 END_TEST()

@@ -389,19 +389,22 @@ impl VmMapping {
             let res = self.handle_page_faults_around(
                 vm_space,
                 page_aligned_addr,
-                page_fault_info.required_perms,
+                page_fault_info,
                 rss_delta,
             );
 
             // Errors caused by the "around" pages should be ignored, so here we
-            // only return the error if the faulting page is still not mapped.
+            // only return the error if the faulting page is still not mapped
+            // with the required permissions.
             if res.is_err() {
                 let preempt_guard = disable_preempt();
                 let mut cursor = vm_space.cursor(
                     &preempt_guard,
                     &(page_aligned_addr..page_aligned_addr + PAGE_SIZE),
                 )?;
-                if let (_, Some(_)) = cursor.query().unwrap() {
+                if let (_, Some(VmQueriedItem::MappedRam { prop, .. })) = cursor.query().unwrap()
+                    && VmPerms::from(prop.flags).contains(page_fault_info.required_perms)
+                {
                     return Ok(());
                 }
             }
@@ -422,8 +425,57 @@ impl VmMapping {
         self.handle_single_page_fault(
             vm_space,
             page_aligned_addr,
-            page_fault_info.required_perms,
+            page_fault_info,
             rss_delta,
+            |_| {},
+        )
+    }
+
+    /// Resolves a single page for a forced alien access and runs `on_frame`
+    /// while holding the page-table cursor lock.
+    ///
+    /// Running the infallible frame access under the cursor lock lets callers
+    /// access pages whose PTE flags must stay restricted (such as `PROT_NONE`
+    /// reads or forced writes to read-only private mappings) without exposing
+    /// an extra frame reference that could race with concurrent COW or
+    /// `mprotect` paths.
+    pub(super) fn resolve_alien_page(
+        &self,
+        vm_space: &VmSpace,
+        page_fault_info: &PageFaultInfo,
+        rss_delta: &mut RssDelta,
+        on_frame: impl FnOnce(&UFrame),
+    ) -> Result<()> {
+        debug_assert!(page_fault_info.is_forced());
+        debug_assert!(page_fault_info.address.is_multiple_of(PAGE_SIZE));
+        let page_aligned_addr = page_fault_info.address;
+        self.check_perms_for_page_fault(page_fault_info)?;
+
+        if let MappedMemory::Device(ref mapped_obj) = self.mapped_mem {
+            let needs_populate = {
+                let preempt_guard = disable_preempt();
+                let mut cursor = vm_space.cursor(
+                    &preempt_guard,
+                    &(page_aligned_addr..page_aligned_addr + PAGE_SIZE),
+                )?;
+                cursor.query()?.1.is_none()
+            };
+            if needs_populate {
+                let handle = MapHandle {
+                    vm_mapping: self,
+                    vm_space,
+                    rss_delta,
+                };
+                mapped_obj.handle_page_fault(page_aligned_addr - self.map_to_addr(), handle)?;
+            }
+        }
+
+        self.handle_single_page_fault(
+            vm_space,
+            page_aligned_addr,
+            page_fault_info,
+            rss_delta,
+            on_frame,
         )
     }
 
@@ -461,9 +513,13 @@ impl VmMapping {
         &self,
         vm_space: &VmSpace,
         page_aligned_addr: Vaddr,
-        required_perms: VmPerms,
+        page_fault_info: &PageFaultInfo,
         rss_delta: &mut RssDelta,
+        on_frame: impl FnOnce(&UFrame),
     ) -> Result<()> {
+        let required_perms = page_fault_info.required_perms;
+        let is_write = required_perms.contains(VmPerms::WRITE);
+
         'retry: loop {
             let preempt_guard = disable_preempt();
             let mut cursor = vm_space.cursor_mut(
@@ -472,16 +528,33 @@ impl VmMapping {
             )?;
 
             let (va, item) = cursor.query().unwrap();
-            let is_write = required_perms.contains(VmPerms::WRITE);
             match item {
                 Some(VmQueriedItem::MappedRam { frame, mut prop }) => {
                     if VmPerms::from(prop.flags).contains(required_perms) {
                         // The page fault is already handled maybe by other threads.
-                        // Just flush the TLB and return.
-                        TlbFlushOp::for_range(va).perform_on_current();
+                        // Flush the local TLB for non-forced faults before returning.
+                        if !page_fault_info.is_forced() {
+                            TlbFlushOp::for_range(va).perform_on_current();
+                        }
+                        on_frame(&frame);
                         return Ok(());
                     }
-                    assert!(is_write);
+
+                    if !is_write {
+                        // Only forced alien accesses can reach here with a mapped page
+                        // whose PTE lacks the requested non-write permissions (such as
+                        // reading a `PROT_NONE` mapping via `/proc/<pid>/mem`). Access
+                        // the frame directly without relaxing its PTE flags.
+                        debug_assert!(page_fault_info.is_forced());
+                        if !page_fault_info.is_forced() {
+                            return Err(errno!(
+                                EACCES,
+                                "unexpected non-forced page fault on mapped page"
+                            ));
+                        }
+                        on_frame(&frame);
+                        return Ok(());
+                    }
 
                     // For shared mappings, ensure that the VMO allows the page to be written.
                     if self.map_mode.is_shared()
@@ -500,32 +573,50 @@ impl VmMapping {
 
                     // If the forked child or parent immediately unmaps the page after
                     // the fork without accessing it, we are the only reference to the
-                    // frame. We can directly map the frame as writable without copying.
+                    // frame. We can directly reuse the frame without copying.
                     let only_reference = frame.reference_count() == 1;
 
-                    let new_flags = PageFlags::W | PageFlags::ACCESSED | PageFlags::DIRTY;
+                    // Only set `PageFlags::W` when the mapping itself allows writes;
+                    // forced alien writes to read-only or `PROT_NONE` private mappings
+                    // must not weaken userspace page protections.
+                    let mut new_flags = PageFlags::ACCESSED | PageFlags::DIRTY;
+                    if self.perms.contains(VmPerms::WRITE) {
+                        new_flags |= PageFlags::W;
+                    }
 
                     if self.map_mode.is_shared() || only_reference {
-                        cursor.protect_next(PAGE_SIZE, |flags, _cache| {
-                            *flags |= new_flags;
-                        });
-                        cursor.flusher().issue_tlb_flush(TlbFlushOp::for_range(va));
-                        cursor.flusher().dispatch_tlb_flush();
+                        on_frame(&frame);
+                        if !prop.flags.contains(new_flags) {
+                            cursor.protect_next(PAGE_SIZE, |flags, _cache| {
+                                *flags |= new_flags;
+                            });
+                            cursor.flusher().issue_tlb_flush(TlbFlushOp::for_range(va));
+                            cursor.flusher().dispatch_tlb_flush();
+                            cursor.flusher().sync_tlb_flush();
+                        }
                     } else {
                         // Perform COW if it is a write access to a private mapping.
-                        let new_frame = duplicate_frame(&frame)?;
+                        let new_frame: UFrame = duplicate_frame(&frame)?.into();
+                        on_frame(&new_frame);
                         prop.flags |= new_flags;
                         cursor.unmap(PAGE_SIZE);
                         cursor.jump(va.start).unwrap();
-                        cursor.map(new_frame.into(), prop);
+                        cursor.map(new_frame, prop);
                         // FIXME: Linux re-classifies the page from `File` to `Anon` in RSS,
                         // when a COW on a file-backed mapping happens.
                         // We currently do not support this re-classification,
                         // since it will introduce some complexity when unmapping this page.
+                        cursor.flusher().sync_tlb_flush();
                     }
-                    cursor.flusher().sync_tlb_flush();
+                    return Ok(());
                 }
                 Some(VmQueriedItem::MappedIoMem { .. }) => {
+                    if page_fault_info.is_forced() {
+                        return Err(errno!(
+                            EOPNOTSUPP,
+                            "accessing alien MMIO memory is not supported currently"
+                        ));
+                    }
                     // The page of I/O memory is populated when the memory
                     // mapping is created.
                     return Err(errno!(
@@ -565,14 +656,13 @@ impl VmMapping {
                     }
                     let map_prop = PageProperty::new_user(page_flags, CachePolicy::Writeback);
 
+                    on_frame(&frame);
                     cursor.map(frame, map_prop);
                     rss_delta.add(self.rss_type(), 1);
+                    return Ok(());
                 }
             }
-            break 'retry;
         }
-
-        Ok(())
     }
 
     fn prepare_page(
@@ -633,7 +723,7 @@ impl VmMapping {
         &self,
         vm_space: &VmSpace,
         page_aligned_addr: Vaddr,
-        required_perms: VmPerms,
+        page_fault_info: &PageFaultInfo,
         mut rss_delta: &mut RssDelta,
     ) -> Result<()> {
         const SURROUNDING_PAGE_NUM: usize = 16;
@@ -654,8 +744,9 @@ impl VmMapping {
             return self.handle_single_page_fault(
                 vm_space,
                 page_aligned_addr,
-                required_perms,
+                page_fault_info,
                 rss_delta,
+                |_| {},
             );
         }
 
