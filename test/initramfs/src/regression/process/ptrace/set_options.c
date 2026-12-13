@@ -31,10 +31,10 @@ FN_TEST(ptrace_exit_kill)
 			ASSERT_SUCC(close(pid_pipe[1]));
 			ASSERT_SUCC(ptrace(PTRACE_TRACEME, 0, 0, 0));
 			ASSERT_SUCC(raise(SIGSTOP));
-			for (;;) {
-				pause();
-			}
-			_exit(-1);
+			// A broken PTRACE_O_EXITKILL must not leave the tracer's
+			// parent waiting forever. A normal exit fails the check.
+			sleep(5);
+			_exit(EXIT_FAILURE);
 		}
 
 		ASSERT_RES(write(pid_pipe[1], &tracee_pid, sizeof(tracee_pid)),
@@ -56,10 +56,15 @@ FN_TEST(ptrace_exit_kill)
 		   _ret == sizeof(tracee_pid));
 	ASSERT_SUCC(close(pid_pipe[0]));
 
-	int status;
-	ASSERT_RES(waitpid(tracer_pid, &status, 0),
-		   _ret == tracer_pid && WIFEXITED(status) &&
-			   WEXITSTATUS(status) == 0);
+	int tracer_status, status;
+	ASSERT_RES(waitpid(tracer_pid, &tracer_status, 0), _ret == tracer_pid);
+	// A failed tracer may have left the adopted tracee stopped.
+	bool ok = WIFEXITED(tracer_status) && WEXITSTATUS(tracer_status) == 0;
+	if (!ok && waitpid(tracee_pid, NULL, WNOHANG) == 0) {
+		ASSERT_SUCC(kill(tracee_pid, SIGKILL));
+		ASSERT_SUCC(waitpid(tracee_pid, NULL, 0));
+	}
+	ASSERT(ok);
 	ASSERT_RES(waitpid(tracee_pid, &status, 0),
 		   _ret == tracee_pid && WIFSIGNALED(status) &&
 			   WTERMSIG(status) == SIGKILL);
@@ -71,6 +76,7 @@ FN_TEST(ptrace_setoptions_validation)
 
 	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
+		die_with_worker();
 		ASSERT_SUCC(ptrace(PTRACE_TRACEME, 0, 0, 0));
 		ASSERT_SUCC(raise(SIGSTOP));
 		for (;;) {
@@ -94,6 +100,7 @@ FN_TEST(ptrace_setoptions_validation)
 
 	pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
+		die_with_worker();
 		ASSERT_SUCC(raise(SIGSTOP));
 		_exit(-1);
 	}
@@ -160,7 +167,7 @@ FN_TEST(ptrace_trace_exec)
 {
 	PTRACE_SETOPTIONS_TEST(EXEC, tracee_exec);
 
-	ASSERT_RES(eventmsg, _ret == pid);
+	ASSERT(eventmsg == pid);
 	CLEANUP_CHILD();
 }
 
@@ -180,7 +187,7 @@ FN_TEST(ptrace_trace_exit)
 	ASSERT_SUCC(ptrace(PTRACE_GETREGS, pid, 0, &regs));
 #endif
 
-	ASSERT_RES(eventmsg, WIFEXITED(_ret) && WEXITSTATUS(_ret) == 0);
+	ASSERT(WIFEXITED(eventmsg) && WEXITSTATUS(eventmsg) == 0);
 	CLEANUP_CHILD();
 }
 

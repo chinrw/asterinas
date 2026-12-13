@@ -23,6 +23,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "../../common/mount_namespace.h"
 #include "../../common/test.h"
 
 #define NS_DIR "/proc/self/ns"
@@ -90,8 +91,9 @@ FN_TEST(common_fs_operations)
 			.events = POLLIN | POLLOUT | POLLRDHUP | POLLPRI |
 				  POLLRDNORM,
 		};
-		ASSERT_RES(poll(&pfd, 1, -1),
-			   pfd.revents == (POLLIN | POLLOUT | POLLRDNORM));
+		ASSERT_RES(poll(&pfd, 1, 0),
+			   _ret == 1 && pfd.revents == (POLLIN | POLLOUT |
+							POLLRDNORM));
 
 		/* The file should appear as a regular file with mode 0444. */
 		struct stat64 st;
@@ -146,8 +148,7 @@ FN_TEST(zombie_process)
 {
 	char path[PATH_MAX];
 
-	pid_t pid = fork();
-	ASSERT_RES(pid >= 0, 1);
+	pid_t pid = ASSERT_SUCC(fork());
 
 	if (pid == 0) {
 		/* Child: exit immediately to become a zombie. */
@@ -400,6 +401,8 @@ FN_TEST(lifetime)
  */
 FN_TEST(bind_mount_ns)
 {
+	ASSERT_SUCC(isolate_mount_namespace());
+
 	char proc_ns_path[PATH_MAX];
 	char bind_mount_path[PATH_MAX];
 
@@ -437,6 +440,8 @@ FN_TEST(bind_mount_ns)
  */
 FN_TEST(bind_mount_mnt_ns)
 {
+	ASSERT_SUCC(isolate_mount_namespace());
+
 	char proc_ns_path[PATH_MAX];
 	char bind_mount_path[PATH_MAX];
 	int status;
@@ -459,6 +464,7 @@ FN_TEST(bind_mount_mnt_ns)
 	pid_t child = ASSERT_SUCC(sys_clone3(&args));
 
 	if (child == 0) {
+		die_with_worker();
 		while (1)
 			sleep(1000);
 		_exit(1);
@@ -469,9 +475,9 @@ FN_TEST(bind_mount_mnt_ns)
 	if (older_ns_child == 0) {
 		snprintf(proc_ns_path, sizeof(proc_ns_path), "/proc/%d/ns/mnt",
 			 getppid());
-		ASSERT_RES(mount(proc_ns_path, bind_mount_path, NULL, MS_BIND,
-				 NULL),
-			   _ret < 0 && errno == EINVAL);
+		ASSERT_ERRNO(mount(proc_ns_path, bind_mount_path, NULL, MS_BIND,
+				   NULL),
+			     EINVAL);
 		_exit(0);
 	}
 
@@ -509,6 +515,8 @@ FN_TEST(bind_mount_mnt_ns)
  */
 FN_TEST(bind_mount_ns_lifetime)
 {
+	ASSERT_SUCC(isolate_mount_namespace());
+
 	char proc_ns_path[PATH_MAX];
 
 	/* Ensure the mount-point file exists. */
@@ -525,6 +533,7 @@ FN_TEST(bind_mount_ns_lifetime)
 
 	if (child == 0) {
 		/* Child: sleep until killed. */
+		die_with_worker();
 		while (1)
 			sleep(1000);
 		_exit(1);
@@ -568,6 +577,8 @@ FN_TEST(bind_mount_ns_lifetime)
  */
 FN_TEST(clone_newns_skips_bind_mounted_mnt_ns)
 {
+	ASSERT_SUCC(isolate_mount_namespace());
+
 	char proc_ns_path[PATH_MAX];
 	char bind_mount_path[PATH_MAX];
 
@@ -585,6 +596,7 @@ FN_TEST(clone_newns_skips_bind_mounted_mnt_ns)
 	pid_t holder = ASSERT_SUCC(sys_clone3(&args));
 
 	if (holder == 0) {
+		die_with_worker();
 		while (1)
 			sleep(1000);
 		_exit(1);
@@ -599,8 +611,7 @@ FN_TEST(clone_newns_skips_bind_mounted_mnt_ns)
 		ASSERT_SUCC(unshare(CLONE_NEWNS));
 
 		int nsfd = ASSERT_SUCC(open(bind_mount_path, O_RDONLY));
-		ASSERT_RES(ioctl(nsfd, NS_GET_NSTYPE),
-			   _ret < 0 && errno == ENOTTY);
+		ASSERT_ERRNO(ioctl(nsfd, NS_GET_NSTYPE), ENOTTY);
 		ASSERT_SUCC(close(nsfd));
 		_exit(0);
 	}
@@ -664,6 +675,7 @@ FN_TEST(stale_ns_dir_getdents_after_reap)
 
 	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
+		die_with_worker();
 		pause();
 		_exit(1);
 	}
@@ -678,11 +690,10 @@ FN_TEST(stale_ns_dir_getdents_after_reap)
 	struct linux_dirent64 *second =
 		(struct linux_dirent64 *)(buf + first->d_reclen);
 
-	ASSERT_RES(bytes,
-		   first->d_reclen > 0 &&
-			   (size_t)bytes == first->d_reclen + second->d_reclen);
-	ASSERT_RES(strcmp(first->d_name, "."), _ret == 0);
-	ASSERT_RES(strcmp(second->d_name, ".."), _ret == 0);
+	ASSERT(first->d_reclen > 0 &&
+	       (size_t)bytes == first->d_reclen + second->d_reclen);
+	ASSERT(strcmp(first->d_name, ".") == 0);
+	ASSERT(strcmp(second->d_name, "..") == 0);
 
 	ASSERT_SUCC(kill(pid, SIGKILL));
 	ASSERT_RES(waitpid(pid, &status, 0),

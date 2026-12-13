@@ -14,7 +14,8 @@
 #define DEV_PTMX "/dev/ptmx"
 
 int master;
-int slave;
+int slave = -1;
+static bool input_queued;
 char slave_name[128];
 
 FN_BEFORE_ALL(open_ptmx)
@@ -34,7 +35,8 @@ FN_TEST(read_write_before_open_slave)
 
 	char buf[1] = { 'a' };
 	ASSERT_ERRNO(read(master, buf, sizeof(buf)), EAGAIN);
-	ASSERT_SUCC(write(master, buf, 1));
+	ASSERT_RES(write(master, buf, 1), _ret == 1);
+	input_queued = true;
 }
 
 FN_TEST(clear_lock_and_open_slave)
@@ -65,12 +67,16 @@ FN_TEST(open_slave_with_flags)
 
 FN_TEST(read_write)
 {
+	// A replacement master has no byte queued before the slave was opened.
+	SKIP_TEST_IF(!input_queued);
+
 	// Set master blocking mode
 	int flags = ASSERT_SUCC(fcntl(master, F_GETFL, 0));
 	ASSERT_SUCC(fcntl(master, F_SETFL, flags & (~O_NONBLOCK)));
 
 	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
+		die_with_worker();
 		char buf[1] = { 0 };
 		ASSERT_RES(read(master, buf, sizeof(buf)),
 			   _ret == 1 && buf[0] == 'a');
@@ -91,11 +97,15 @@ FN_TEST(read_write)
 
 	ASSERT_SUCC(write(slave, buf, sizeof(buf)));
 
-	ASSERT_SUCC(wait(NULL));
+	int status;
+	ASSERT_RES(waitpid(pid, &status, 0),
+		   _ret == pid && WIFEXITED(status) &&
+			   WEXITSTATUS(status) == EXIT_SUCCESS);
 }
 
 FN_AFTER_ALL(cleanup)
 {
 	ASSERT_SUCC(close(master));
-	ASSERT_SUCC(close(slave));
+	if (slave >= 0)
+		ASSERT_SUCC(close(slave));
 }

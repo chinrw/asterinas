@@ -25,12 +25,12 @@
 
 static void ensure_dir(const char *path)
 {
-	ASSERT_RES(mkdir(path, 0755), _ret >= 0 || errno == EEXIST);
+	ASSERT(mkdir(path, 0755) >= 0 || errno == EEXIST);
 }
 
 static void remove_if_exists(const char *path)
 {
-	ASSERT_RES(rmdir(path), _ret == 0 || errno == ENOENT);
+	ASSERT(rmdir(path) == 0 || errno == ENOENT);
 }
 
 static void ensure_test_tree(void)
@@ -44,8 +44,8 @@ static void ensure_test_tree(void)
 
 static void cleanup_test_tree(void)
 {
-	ASSERT_RES(unlink(FILE_A), _ret == 0 || errno == ENOENT);
-	ASSERT_RES(unlink(FILE_B), _ret == 0 || errno == ENOENT);
+	ASSERT(unlink(FILE_A) == 0 || errno == ENOENT);
+	ASSERT(unlink(FILE_B) == 0 || errno == ENOENT);
 	remove_if_exists(DIR_TARGET);
 	remove_if_exists(DIR_RENAMED_GRANDCHILD);
 	remove_if_exists(DIR_RENAMED_CHILD);
@@ -125,11 +125,14 @@ FN_TEST(rename_errno_order)
 	ASSERT_SUCC(mount("tmpfs", CROSS_MOUNT_DIR, "tmpfs", 0, NULL));
 	ensure_dir(CROSS_MOUNT_DIR_CHILD);
 
-	ASSERT_ERRNO(rename(DIR, CROSS_MOUNT_DIR_CHILD), EXDEV);
-	ASSERT_SUCC(access(DIR, F_OK));
-	ASSERT_SUCC(access(CROSS_MOUNT_DIR_CHILD, F_OK));
-
+	int result = rename(DIR, CROSS_MOUNT_DIR_CHILD);
+	int error = errno;
+	int source = access(DIR, F_OK);
+	int target = access(CROSS_MOUNT_DIR_CHILD, F_OK);
 	ASSERT_SUCC(umount(CROSS_MOUNT_DIR));
+
+	ASSERT(result == -1 && error == EXDEV);
+	ASSERT(source == 0 && target == 0);
 	cleanup_test_tree();
 }
 

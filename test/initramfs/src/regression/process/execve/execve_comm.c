@@ -30,7 +30,8 @@ static void get_child_path(char *path, size_t size)
 		readlink("/proc/self/exe", self_path, sizeof(self_path) - 1));
 	self_path[len] = '\0';
 
-	last_slash = ASSERT_RES(strrchr(self_path, '/'), _ret != NULL);
+	last_slash = strrchr(self_path, '/');
+	ASSERT(last_slash != NULL);
 	*last_slash = '\0';
 	ASSERT_RES(snprintf(path, size, "%s/%s", self_path, CHILD_NAME),
 		   _ret < (int)size);
@@ -38,7 +39,8 @@ static void get_child_path(char *path, size_t size)
 
 static void split_dirname(char *path, char **dir, char **name)
 {
-	char *last_slash = ASSERT_RES(strrchr(path, '/'), _ret != NULL);
+	char *last_slash = strrchr(path, '/');
+	ASSERT(last_slash != NULL);
 
 	*last_slash = '\0';
 	*dir = path;
@@ -87,22 +89,20 @@ FN_TEST(execve_symlink)
 	char *const argv[] = { "custom-argv0", NULL };
 	char *const envp[] = { LINK_NAME_ENV, NULL };
 	char child_path[256];
-	int status;
 	pid_t pid;
 
 	get_child_path(child_path, sizeof(child_path));
 	ASSERT_SUCC(symlink(child_path, LINK_PATH));
 
-	pid = ASSERT_SUCC(fork());
+	pid = fork();
 	if (pid == 0) {
 		execve(LINK_PATH, argv, envp);
 		_exit(127);
 	}
 
-	ASSERT_RES(waitpid(pid, &status, 0), _ret == pid && WIFEXITED(status) &&
-						     WEXITSTATUS(status) == 0);
-
+	bool ok = wait_for_child_success(pid);
 	ASSERT_SUCC(unlink(LINK_PATH));
+	ASSERT(ok);
 }
 
 FN_TEST(execveat_empty_path)

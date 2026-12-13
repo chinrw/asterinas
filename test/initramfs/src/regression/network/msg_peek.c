@@ -45,28 +45,26 @@
 		ASSERT_SUCC(close(fds[1])); \
 	} while (0)
 
-#define SOCKETPAIR_SEND(offset, len)                           \
-	ASSERT_RES(send(fds[0], PAYLOAD + (offset), (len), 0), \
+#define SOCKETPAIR_SEND(offset, len)                         \
+	ASSERT_RES(send(fds[0], &PAYLOAD[offset], (len), 0), \
 		   _ret == (ssize_t)(len))
 
-#define SOCKETPAIR_PEEK(offset, len)                                         \
-	do {                                                                 \
-		memset(buf, 0, sizeof(buf));                                 \
-		msg_flags = 0;                                               \
-		ASSERT_RES(peek_message(fds[1], buf, (len), &msg_flags),     \
-			   _ret == (ssize_t)(len) &&                         \
-				   (msg_flags & MSG_TRUNC) == 0 &&           \
-				   memcmp(buf, PAYLOAD + (offset), (len)) == \
-					   0);                               \
+#define SOCKETPAIR_PEEK(offset, len)                                           \
+	do {                                                                   \
+		memset(buf, 0, sizeof(buf));                                   \
+		msg_flags = 0;                                                 \
+		ASSERT_RES(peek_message(fds[1], buf, (len), &msg_flags),       \
+			   _ret == (ssize_t)(len) &&                           \
+				   (msg_flags & MSG_TRUNC) == 0 &&             \
+				   memcmp(buf, &PAYLOAD[offset], (len)) == 0); \
 	} while (0)
 
-#define SOCKETPAIR_RECV(offset, len)                                         \
-	do {                                                                 \
-		memset(buf, 0, sizeof(buf));                                 \
-		ASSERT_RES(recv(fds[1], buf, (len), 0),                      \
-			   _ret == (ssize_t)(len) &&                         \
-				   memcmp(buf, PAYLOAD + (offset), (len)) == \
-					   0);                               \
+#define SOCKETPAIR_RECV(offset, len)                                           \
+	do {                                                                   \
+		memset(buf, 0, sizeof(buf));                                   \
+		ASSERT_RES(recv(fds[1], buf, (len), MSG_DONTWAIT),             \
+			   _ret == (ssize_t)(len) &&                           \
+				   memcmp(buf, &PAYLOAD[offset], (len)) == 0); \
 	} while (0)
 
 static ssize_t peek_message(int fd, char *buf, size_t len, int *msg_flags)
@@ -131,7 +129,7 @@ FN_TEST(udp_msg_peek)
 			   memcmp(buf, PAYLOAD, PAYLOAD_LEN) == 0);
 
 	memset(buf, 0, sizeof(buf));
-	ASSERT_RES(recv(recv_fd, buf, sizeof(buf), 0),
+	ASSERT_RES(recv(recv_fd, buf, sizeof(buf), MSG_DONTWAIT),
 		   _ret == PAYLOAD_LEN &&
 			   memcmp(buf, PAYLOAD, PAYLOAD_LEN) == 0);
 
@@ -166,20 +164,20 @@ FN_TEST(unix_stream_msg_peek_with_passcred)
 			       sizeof(optval)));
 
 	ASSERT_RES(send(fds[0], PAYLOAD, SHORT_LEN, 0), _ret == SHORT_LEN);
-	ASSERT_RES(send(fds[0], PAYLOAD + SHORT_LEN, PAYLOAD_LEN - SHORT_LEN,
+	ASSERT_RES(send(fds[0], &PAYLOAD[SHORT_LEN], PAYLOAD_LEN - SHORT_LEN,
 			0),
 		   _ret == PAYLOAD_LEN - SHORT_LEN);
 
 	ASSERT_RES(recvmsg(fds[1], &msg, MSG_PEEK),
 		   _ret == PAYLOAD_LEN && (msg.msg_flags & MSG_CTRUNC) == 0 &&
 			   memcmp(buf, PAYLOAD, PAYLOAD_LEN) == 0);
-	ASSERT_RES(CMSG_FIRSTHDR(&msg),
-		   _ret != NULL && _ret->cmsg_level == SOL_SOCKET &&
-			   _ret->cmsg_type == SCM_CREDENTIALS &&
-			   _ret->cmsg_len >= CMSG_LEN(sizeof(struct ucred)));
+	struct cmsghdr *cmsg = CMSG_FIRSTHDR(&msg);
+	ASSERT(cmsg != NULL && cmsg->cmsg_level == SOL_SOCKET &&
+	       cmsg->cmsg_type == SCM_CREDENTIALS &&
+	       cmsg->cmsg_len >= CMSG_LEN(sizeof(struct ucred)));
 
 	memset(buf, 0, sizeof(buf));
-	ASSERT_RES(recv(fds[1], buf, sizeof(buf), 0),
+	ASSERT_RES(recv(fds[1], buf, sizeof(buf), MSG_DONTWAIT),
 		   _ret == PAYLOAD_LEN &&
 			   memcmp(buf, PAYLOAD, PAYLOAD_LEN) == 0);
 
@@ -260,7 +258,7 @@ FN_TEST(unix_seqpacket_msg_peek_with_scm_rights)
 
 	memset(control, 0, sizeof(control));
 	msg.msg_controllen = sizeof(control);
-	ASSERT_RES(recvmsg(fds[1], &msg, 0),
+	ASSERT_RES(recvmsg(fds[1], &msg, MSG_DONTWAIT),
 		   _ret == 0 && (msg.msg_flags & MSG_CTRUNC) == 0 &&
 			   (chdr = CMSG_FIRSTHDR(&msg)) &&
 			   chdr->cmsg_level == SOL_SOCKET &&
@@ -350,7 +348,7 @@ FN_TEST(netlink_raw_msg_peek)
 					   &msg_flags),
 			      _ret > 0 && (msg_flags & MSG_TRUNC) == 0);
 
-	ASSERT_RES(recv(fd, recv_buf, sizeof(recv_buf), 0),
+	ASSERT_RES(recv(fd, recv_buf, sizeof(recv_buf), MSG_DONTWAIT),
 		   _ret == peek_len &&
 			   memcmp(recv_buf, peek_buf, peek_len) == 0);
 
@@ -375,7 +373,7 @@ FN_TEST(netlink_dgram_msg_peek)
 					   &msg_flags),
 			      _ret > 0 && (msg_flags & MSG_TRUNC) == 0);
 
-	ASSERT_RES(recv(fd, recv_buf, sizeof(recv_buf), 0),
+	ASSERT_RES(recv(fd, recv_buf, sizeof(recv_buf), MSG_DONTWAIT),
 		   _ret == peek_len &&
 			   memcmp(recv_buf, peek_buf, peek_len) == 0);
 

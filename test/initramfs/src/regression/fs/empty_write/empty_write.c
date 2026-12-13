@@ -46,7 +46,7 @@ static void reset_fixture(struct stat *before, off_t position)
 	ASSERT_SUCC(futimens(fd, times));
 
 	ASSERT_SUCC(fstat(fd, before));
-	ASSERT_RES(before->st_size, _ret == 2);
+	ASSERT(before->st_size == 2);
 
 	ASSERT_RES(lseek(io_fd, position, SEEK_SET), _ret == position);
 }
@@ -104,8 +104,8 @@ FN_TEST(empty_writes_preserve_metadata_and_position)
 			ASSERT_RES(empty_write(ops[o], offsets[i]), _ret == 0);
 
 			ASSERT_SUCC(fstat(fd, &after));
-			ASSERT_RES(after.st_size, _ret == before.st_size);
-			ASSERT_RES(after.st_blocks, _ret == before.st_blocks);
+			ASSERT(after.st_size == before.st_size);
+			ASSERT(after.st_blocks == before.st_blocks);
 			ASSERT_RES(same_time(before.st_atim, after.st_atim),
 				   _ret);
 			ASSERT_RES(same_time(before.st_mtim, after.st_mtim),
@@ -127,8 +127,11 @@ FN_TEST(empty_writes_to_sysfs)
 	/* Temporarily allow opening this stable, read-only sysfs attribute for writing. */
 	ASSERT_SUCC(stat(sysfs_attr, &st));
 	ASSERT_SUCC(chmod(sysfs_attr, (st.st_mode & 07777) | S_IWUSR));
-	int sysfs_fd = ASSERT_SUCC(open(sysfs_attr, O_WRONLY));
+	int sysfs_fd = open(sysfs_attr, O_WRONLY);
+	int open_errno = errno;
 	ASSERT_SUCC(chmod(sysfs_attr, st.st_mode & 07777));
+	errno = open_errno;
+	ASSERT(sysfs_fd >= 0);
 
 	ASSERT_RES(write(sysfs_fd, "", 0), _ret == 0);
 

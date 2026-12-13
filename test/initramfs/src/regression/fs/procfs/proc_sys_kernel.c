@@ -65,7 +65,10 @@ static unsigned long long read_tainted(void)
 	char value[32];
 
 	read_file_checked("/proc/sys/kernel/tainted", value, sizeof(value));
-	return strtoull(value, NULL, 10);
+	errno = 0;
+	unsigned long long tainted = strtoull(value, NULL, 10);
+	ASSERT(errno == 0);
+	return tainted;
 }
 
 FN_TEST(proc_sys_kernel_uts_files_match_uname)
@@ -88,26 +91,36 @@ FN_TEST(proc_sys_kernel_uts_files_match_uname)
 		   _ret == 0);
 }
 
-FN_TEST(proc_sys_kernel_uts_files_update_namespace)
+// Keep the original values in the worker so it can restore both settings
+// even when an assertion in a write or readback check aborts the child.
+static bool run_sysctl_checks(void (*check)(void))
+{
+	pid_t pid = ASSERT_SUCC(fork());
+	if (pid == 0) {
+		check();
+		_exit(EXIT_SUCCESS);
+	}
+
+	return wait_for_child_success(pid);
+}
+
+static void check_uts_writes(void)
 {
 	const char nul_name[] = { 'h', 'e', 'l', 'l', 'o', '\0',
 				  'w', 'o', 'r', 'l', 'd' };
-	struct utsname original;
 	struct utsname updated;
 	char expected_long_name[UTS_FIELD_LEN];
 	char long_name[1000];
 
-	ASSERT_SUCC(uname(&original));
-
 	ASSERT_RES(write_file("/proc/sys/kernel/hostname", "proc-host\n"),
 		   _ret == (ssize_t)strlen("proc-host\n"));
 	ASSERT_SUCC(uname(&updated));
-	ASSERT_RES(strcmp(updated.nodename, "proc-host"), _ret == 0);
+	ASSERT(strcmp(updated.nodename, "proc-host") == 0);
 
 	ASSERT_RES(write_file("/proc/sys/kernel/hostname", "localhost\n123"),
 		   _ret == (ssize_t)strlen("localhost\n123"));
 	ASSERT_SUCC(uname(&updated));
-	ASSERT_RES(strcmp(updated.nodename, "localhost"), _ret == 0);
+	ASSERT(strcmp(updated.nodename, "localhost") == 0);
 
 	memset(long_name, 'a', sizeof(long_name));
 	memset(expected_long_name, 'a', UTS_FIELD_LEN - 1);
@@ -116,13 +129,13 @@ FN_TEST(proc_sys_kernel_uts_files_update_namespace)
 				  sizeof(long_name)),
 		   _ret == (ssize_t)sizeof(long_name));
 	ASSERT_SUCC(uname(&updated));
-	ASSERT_RES(strcmp(updated.nodename, expected_long_name), _ret == 0);
+	ASSERT(strcmp(updated.nodename, expected_long_name) == 0);
 
 	ASSERT_RES(write_file_len("/proc/sys/kernel/hostname", nul_name,
 				  sizeof(nul_name)),
 		   _ret == (ssize_t)sizeof(nul_name));
 	ASSERT_SUCC(uname(&updated));
-	ASSERT_RES(strcmp(updated.nodename, "hello"), _ret == 0);
+	ASSERT(strcmp(updated.nodename, "hello") == 0);
 
 	ASSERT_SUCC(sethostname("syscall-host", strlen("syscall-host")));
 	ASSERT_SUCC(uname(&updated));
@@ -133,35 +146,45 @@ FN_TEST(proc_sys_kernel_uts_files_update_namespace)
 	ASSERT_RES(write_file("/proc/sys/kernel/domainname", "proc-domain\n"),
 		   _ret == (ssize_t)strlen("proc-domain\n"));
 	ASSERT_SUCC(uname(&updated));
-	ASSERT_RES(strcmp(updated.domainname, "proc-domain"), _ret == 0);
+	ASSERT(strcmp(updated.domainname, "proc-domain") == 0);
 
 	ASSERT_RES(write_file("/proc/sys/kernel/domainname",
 			      "localdomain\n123"),
 		   _ret == (ssize_t)strlen("localdomain\n123"));
 	ASSERT_SUCC(uname(&updated));
-	ASSERT_RES(strcmp(updated.domainname, "localdomain"), _ret == 0);
+	ASSERT(strcmp(updated.domainname, "localdomain") == 0);
 
 	ASSERT_RES(write_file_len("/proc/sys/kernel/domainname", long_name,
 				  sizeof(long_name)),
 		   _ret == (ssize_t)sizeof(long_name));
 	ASSERT_SUCC(uname(&updated));
-	ASSERT_RES(strcmp(updated.domainname, expected_long_name), _ret == 0);
+	ASSERT(strcmp(updated.domainname, expected_long_name) == 0);
 
 	ASSERT_RES(write_file_len("/proc/sys/kernel/domainname", nul_name,
 				  sizeof(nul_name)),
 		   _ret == (ssize_t)sizeof(nul_name));
 	ASSERT_SUCC(uname(&updated));
-	ASSERT_RES(strcmp(updated.domainname, "hello"), _ret == 0);
+	ASSERT(strcmp(updated.domainname, "hello") == 0);
 
 	ASSERT_SUCC(setdomainname("syscall-domain", strlen("syscall-domain")));
 	ASSERT_SUCC(uname(&updated));
 	ASSERT_RES(proc_field_matches("/proc/sys/kernel/domainname",
 				      updated.domainname),
 		   _ret == 0);
+}
 
-	ASSERT_SUCC(sethostname(original.nodename, strlen(original.nodename)));
-	ASSERT_SUCC(setdomainname(original.domainname,
-				  strlen(original.domainname)));
+FN_TEST(proc_sys_kernel_uts_files_update_namespace)
+{
+	struct utsname original;
+	ASSERT_SUCC(uname(&original));
+
+	bool ok = run_sysctl_checks(check_uts_writes);
+	int host = sethostname(original.nodename, strlen(original.nodename));
+	int domain =
+		setdomainname(original.domainname, strlen(original.domainname));
+	ASSERT(host == 0);
+	ASSERT(domain == 0);
+	ASSERT(ok);
 }
 
 FN_TEST(proc_sys_kernel_tainted_tracks_written_bits)
@@ -174,29 +197,28 @@ FN_TEST(proc_sys_kernel_tainted_tracks_written_bits)
 
 	ASSERT_RES(write_file("/proc/sys/kernel/tainted", "1\n"),
 		   _ret == (ssize_t)strlen("1\n"));
-	ASSERT_RES(read_tainted(), _ret == (initial | 1ULL));
+	ASSERT(read_tainted() == (initial | 1ULL));
 
 	ASSERT_RES(write_file("/proc/sys/kernel/tainted", "2\n"),
 		   _ret == (ssize_t)strlen("2\n"));
-	ASSERT_RES(read_tainted(), _ret == (initial | 3ULL));
+	ASSERT(read_tainted() == (initial | 3ULL));
 
 	ASSERT_RES(write_file("/proc/sys/kernel/tainted", "0\n"),
 		   _ret == (ssize_t)strlen("0\n"));
-	ASSERT_RES(read_tainted(), _ret == (initial | 3ULL));
+	ASSERT(read_tainted() == (initial | 3ULL));
 
 	ASSERT_RES(write_file("/proc/sys/kernel/tainted",
 			      "1048576\n"), // 1 << 20
 		   _ret == (ssize_t)strlen("1048576\n"));
-	ASSERT_RES(read_tainted(), _ret == (initial | 3ULL));
+	ASSERT(read_tainted() == (initial | 3ULL));
 
 	pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
 		drop_capability(CAP_SYS_ADMIN);
 
-		errno = 0;
-		ASSERT_RES(write_file("/proc/sys/kernel/tainted", "4\n"),
-			   _ret == -1 && errno == EPERM);
-		ASSERT_RES(read_tainted(), _ret == (initial | 3ULL));
+		ASSERT_ERRNO(write_file("/proc/sys/kernel/tainted", "4\n"),
+			     EPERM);
+		ASSERT(read_tainted() == (initial | 3ULL));
 
 		_exit(0);
 	}
@@ -213,16 +235,8 @@ FN_TEST(proc_sys_kernel_overflow_ids_match_default)
 		   _ret == 0);
 }
 
-FN_TEST(proc_sys_kernel_overflow_ids_update_on_write)
+static void check_overflow_id_writes(void)
 {
-	char original_uid[32];
-	char original_gid[32];
-
-	read_file_checked("/proc/sys/kernel/overflowuid", original_uid,
-			  sizeof(original_uid));
-	read_file_checked("/proc/sys/kernel/overflowgid", original_gid,
-			  sizeof(original_gid));
-
 	ASSERT_RES(write_file("/proc/sys/kernel/overflowuid", "123\n"),
 		   _ret == (ssize_t)strlen("123\n"));
 	ASSERT_RES(proc_field_matches("/proc/sys/kernel/overflowuid", "123"),
@@ -240,28 +254,56 @@ FN_TEST(proc_sys_kernel_overflow_ids_update_on_write)
 		   _ret == (ssize_t)strlen("65535\n"));
 	ASSERT_RES(proc_field_matches("/proc/sys/kernel/overflowgid", "65535"),
 		   _ret == 0);
-
-	// Restore the initial values, as the overflow UID/GID is global kernel state.
-	ASSERT_RES(write_file_len("/proc/sys/kernel/overflowuid", original_uid,
-				  strlen(original_uid)),
-		   _ret == (ssize_t)strlen(original_uid));
-	ASSERT_RES(write_file_len("/proc/sys/kernel/overflowgid", original_gid,
-				  strlen(original_gid)),
-		   _ret == (ssize_t)strlen(original_gid));
 }
 
-FN_TEST(proc_sys_kernel_overflow_ids_reject_invalid_values)
+struct overflow_ids {
+	char uid[32];
+	char gid[32];
+};
+
+static void read_overflow_ids(struct overflow_ids *ids)
 {
-	char original_uid[32];
-	char original_gid[32];
-	char actual_uid[32];
-	char actual_gid[32];
+	read_file_checked("/proc/sys/kernel/overflowuid", ids->uid,
+			  sizeof(ids->uid));
+	read_file_checked("/proc/sys/kernel/overflowgid", ids->gid,
+			  sizeof(ids->gid));
+}
 
-	read_file_checked("/proc/sys/kernel/overflowuid", original_uid,
-			  sizeof(original_uid));
-	read_file_checked("/proc/sys/kernel/overflowgid", original_gid,
-			  sizeof(original_gid));
+static void restore_overflow_ids(const struct overflow_ids *ids)
+{
+	ssize_t uid_len = write_file("/proc/sys/kernel/overflowuid", ids->uid);
+	ssize_t gid_len = write_file("/proc/sys/kernel/overflowgid", ids->gid);
+	ASSERT(uid_len == (ssize_t)strlen(ids->uid));
+	ASSERT(gid_len == (ssize_t)strlen(ids->gid));
+}
 
+FN_TEST(proc_sys_kernel_overflow_ids_update_on_write)
+{
+	struct overflow_ids original;
+	read_overflow_ids(&original);
+	bool ok = run_sysctl_checks(check_overflow_id_writes);
+	restore_overflow_ids(&original);
+	ASSERT(ok);
+}
+
+static void check_rejected_writes(void (*check)(void))
+{
+	struct overflow_ids original, actual;
+	read_overflow_ids(&original);
+	bool ok = run_sysctl_checks(check);
+	read_overflow_ids(&actual);
+
+	// Even a write that should have failed may have changed these globals.
+	bool unchanged = strcmp(actual.uid, original.uid) == 0 &&
+			 strcmp(actual.gid, original.gid) == 0;
+	if (!unchanged)
+		restore_overflow_ids(&original);
+	ASSERT(ok);
+	ASSERT(unchanged);
+}
+
+static void write_invalid_ids(void)
+{
 	ASSERT_ERRNO(write_file("/proc/sys/kernel/overflowuid", "65536\n"),
 		     EINVAL);
 	ASSERT_ERRNO(write_file("/proc/sys/kernel/overflowuid", "abc\n"),
@@ -275,52 +317,23 @@ FN_TEST(proc_sys_kernel_overflow_ids_reject_invalid_values)
 		     EINVAL);
 	ASSERT_ERRNO(write_file("/proc/sys/kernel/overflowgid", "-1\n"),
 		     EINVAL);
+}
 
-	// The rejected writes must not change the current values.
-	read_file_checked("/proc/sys/kernel/overflowuid", actual_uid,
-			  sizeof(actual_uid));
-	read_file_checked("/proc/sys/kernel/overflowgid", actual_gid,
-			  sizeof(actual_gid));
-	ASSERT_RES(strcmp(actual_uid, original_uid), _ret == 0);
-	ASSERT_RES(strcmp(actual_gid, original_gid), _ret == 0);
+FN_TEST(proc_sys_kernel_overflow_ids_reject_invalid_values)
+{
+	check_rejected_writes(write_invalid_ids);
+}
+
+static void write_ids_without_cap_sys_admin(void)
+{
+	drop_capability(CAP_SYS_ADMIN);
+	ASSERT_ERRNO(write_file("/proc/sys/kernel/overflowuid", "123\n"),
+		     EPERM);
+	ASSERT_ERRNO(write_file("/proc/sys/kernel/overflowgid", "123\n"),
+		     EPERM);
 }
 
 FN_TEST(proc_sys_kernel_overflow_ids_require_cap_sys_admin)
 {
-	char original_uid[32];
-	char original_gid[32];
-	char actual_uid[32];
-	char actual_gid[32];
-	pid_t pid;
-	int status;
-
-	read_file_checked("/proc/sys/kernel/overflowuid", original_uid,
-			  sizeof(original_uid));
-	read_file_checked("/proc/sys/kernel/overflowgid", original_gid,
-			  sizeof(original_gid));
-
-	pid = ASSERT_SUCC(fork());
-	if (pid == 0) {
-		drop_capability(CAP_SYS_ADMIN);
-
-		errno = 0;
-		ASSERT_RES(write_file("/proc/sys/kernel/overflowuid", "123\n"),
-			   _ret == -1 && errno == EPERM);
-		errno = 0;
-		ASSERT_RES(write_file("/proc/sys/kernel/overflowgid", "123\n"),
-			   _ret == -1 && errno == EPERM);
-
-		_exit(0);
-	}
-
-	ASSERT_RES(waitpid(pid, &status, 0), _ret == pid && WIFEXITED(status) &&
-						     WEXITSTATUS(status) == 0);
-
-	// The denied writes must not change the current values.
-	read_file_checked("/proc/sys/kernel/overflowuid", actual_uid,
-			  sizeof(actual_uid));
-	read_file_checked("/proc/sys/kernel/overflowgid", actual_gid,
-			  sizeof(actual_gid));
-	ASSERT_RES(strcmp(actual_uid, original_uid), _ret == 0);
-	ASSERT_RES(strcmp(actual_gid, original_gid), _ret == 0);
+	check_rejected_writes(write_ids_without_cap_sys_admin);
 }

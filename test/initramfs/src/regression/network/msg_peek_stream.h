@@ -10,28 +10,29 @@
 	int send_fd; \
 	int recv_fd
 
-#define SEND(offset, len)                                       \
-	ASSERT_RES(send(send_fd, PAYLOAD + (offset), (len), 0), \
+#define SEND(offset, len)                                     \
+	ASSERT_RES(send(send_fd, &PAYLOAD[offset], (len), 0), \
 		   _ret == (ssize_t)(len))
 
-#define PEEK(offset, len)                                                    \
-	do {                                                                 \
-		memset(buf, 0, sizeof(buf));                                 \
-		msg_flags = 0;                                               \
-		ASSERT_RES(peek_message(recv_fd, buf, (len), &msg_flags),    \
-			   _ret == (ssize_t)(len) &&                         \
-				   (msg_flags & MSG_TRUNC) == 0 &&           \
-				   memcmp(buf, PAYLOAD + (offset), (len)) == \
-					   0);                               \
+#define PEEK(offset, len)                                                      \
+	do {                                                                   \
+		memset(buf, 0, sizeof(buf));                                   \
+		msg_flags = 0;                                                 \
+		ASSERT_RES(peek_message(recv_fd, buf, (len), &msg_flags),      \
+			   _ret == (ssize_t)(len) &&                           \
+				   (msg_flags & MSG_TRUNC) == 0 &&             \
+				   memcmp(buf, &PAYLOAD[offset], (len)) == 0); \
 	} while (0)
 
-#define RECV(offset, len)                                                    \
-	do {                                                                 \
-		memset(buf, 0, sizeof(buf));                                 \
-		ASSERT_RES(recv(recv_fd, buf, (len), 0),                     \
-			   _ret == (ssize_t)(len) &&                         \
-				   memcmp(buf, PAYLOAD + (offset), (len)) == \
-					   0);                               \
+/* The suffix can arrive later, but a destructive peek leaves no sender. */
+#define RECV(offset, len)                                                      \
+	do {                                                                   \
+		memset(buf, 0, sizeof(buf));                                   \
+		alarm(5);                                                      \
+		ASSERT_RES(recv(recv_fd, buf, (len), 0),                       \
+			   _ret == (ssize_t)(len) &&                           \
+				   memcmp(buf, &PAYLOAD[offset], (len)) == 0); \
+		alarm(0);                                                      \
 	} while (0)
 
 #define CLOSE()                              \

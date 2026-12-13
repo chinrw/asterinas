@@ -11,6 +11,7 @@
 #include <sys/wait.h>
 
 #include "../../common/capability.h"
+#include "../../common/mount_namespace.h"
 #include "../../common/test.h"
 
 #define STACK_SIZE (1024 * 1024)
@@ -22,6 +23,11 @@ static int mkdir_if_absent(const char *pathname, mode_t mode)
 
 	errno = 0;
 	return 0;
+}
+
+FN_BEFORE_ALL(private_mount_tree)
+{
+	ASSERT_SUCC(isolate_mount_namespace());
 }
 
 // --- Test for unshare(CLONE_NEWNS) ---
@@ -42,7 +48,7 @@ static int unshare_child_fn(void)
 
 	ASSERT_SUCC(umount(UNSHARE_MNT));
 
-	ASSERT_RES(access(UNSHARE_FILE, F_OK), _ret == -1 && errno == ENOENT);
+	ASSERT_ERRNO(access(UNSHARE_FILE, F_OK), ENOENT);
 
 	return 0;
 }
@@ -90,7 +96,7 @@ static int clone_child_fn(void *arg)
 	ASSERT_SUCC(umount(CLONE_PARENT_MNT));
 
 	// Verify parent's mount is gone from child's view.
-	ASSERT_RES(access(PARENT_FILE, F_OK), errno == ENOENT);
+	ASSERT_ERRNO(access(PARENT_FILE, F_OK), ENOENT);
 
 	// Verify child's own mount is still present.
 	ASSERT_SUCC(access(CHILD_FILE, F_OK));
@@ -151,7 +157,7 @@ static int setns_target_fn(int pipe_write_fd)
 	ASSERT_SUCC(write(pipe_write_fd, &ok, 1));
 	ASSERT_SUCC(close(pipe_write_fd));
 
-	// Wait to be killed by the parent.
+	die_with_worker();
 	pause();
 	return 0;
 }
@@ -160,7 +166,7 @@ static int setns_shared_fs_child_fn(void *arg)
 {
 	int pid_fd = *(int *)arg;
 
-	ASSERT_RES(setns(pid_fd, CLONE_NEWNS), _ret < 0 && errno == EINVAL);
+	ASSERT_ERRNO(setns(pid_fd, CLONE_NEWNS), EINVAL);
 
 	return 0;
 }
@@ -192,11 +198,11 @@ FN_TEST(setns_newns)
 	// Switching into the child's UTS namespace will not change the CWD.
 	ASSERT_SUCC(chdir("/mnt"));
 	ASSERT_SUCC(setns(pid_fd, CLONE_NEWUTS));
-	ASSERT_RES(getcwd(buf, sizeof(buf)), strcmp(buf, "/mnt") == 0);
+	ASSERT(getcwd(buf, sizeof(buf)) != NULL && strcmp(buf, "/mnt") == 0);
 
 	// Switching into the child's mount namespace will reset the CWD.
 	ASSERT_SUCC(setns(pid_fd, CLONE_NEWNS));
-	ASSERT_RES(getcwd(buf, sizeof(buf)), strcmp(buf, "/") == 0);
+	ASSERT(getcwd(buf, sizeof(buf)) != NULL && strcmp(buf, "/") == 0);
 
 	ASSERT_SUCC(close(pid_fd));
 
@@ -241,7 +247,7 @@ FN_TEST(setns_newns_from_ns_file)
 
 	ASSERT_SUCC(chdir("/mnt"));
 	ASSERT_SUCC(setns(ns_fd, CLONE_NEWNS));
-	ASSERT_RES(getcwd(buf, sizeof(buf)), strcmp(buf, "/") == 0);
+	ASSERT(getcwd(buf, sizeof(buf)) != NULL && strcmp(buf, "/") == 0);
 
 	ASSERT_SUCC(close(ns_fd));
 
@@ -282,7 +288,8 @@ FN_TEST(setns_newns_rejects_shared_fs)
 
 	int pid_fd = ASSERT_SUCC(syscall(SYS_pidfd_open, child_pid, 0));
 
-	char *stack = ASSERT_SUCC(malloc(STACK_SIZE));
+	char *stack = malloc(STACK_SIZE);
+	ASSERT(stack != NULL);
 	char *stack_top = stack + STACK_SIZE;
 	pid_t test_pid = ASSERT_SUCC(clone(setns_shared_fs_child_fn, stack_top,
 					   CLONE_FS | SIGCHLD, &pid_fd));
@@ -342,7 +349,8 @@ FN_TEST(setns_newns_after_shared_fs_exits)
 
 	int pid_fd = ASSERT_SUCC(syscall(SYS_pidfd_open, child_pid, 0));
 
-	char *stack = ASSERT_SUCC(malloc(STACK_SIZE));
+	char *stack = malloc(STACK_SIZE);
+	ASSERT(stack != NULL);
 	char *stack_top = stack + STACK_SIZE;
 	pid_t test_pid = ASSERT_SUCC(
 		clone(exit_child_fn, stack_top, CLONE_FS | SIGCHLD, NULL));
@@ -396,8 +404,7 @@ FN_TEST(setns_newns_requires_cap_sys_chroot)
 	pid_t test_pid = ASSERT_SUCC(fork());
 	if (test_pid == 0) {
 		drop_capability(CAP_SYS_CHROOT);
-		ASSERT_RES(setns(pid_fd, CLONE_NEWNS),
-			   _ret < 0 && errno == EPERM);
+		ASSERT_ERRNO(setns(pid_fd, CLONE_NEWNS), EPERM);
 		exit(0);
 	}
 
@@ -458,7 +465,7 @@ FN_TEST(complex_mount_tree_unshare)
 		ASSERT_SUCC(close(fd));
 
 		// Verify the content
-		ASSERT_RES(strcmp(buf, "hello world\n"), _ret == 0);
+		ASSERT(strcmp(buf, "hello world\n") == 0);
 
 		// Verify we can still access the nested mount structure
 		ASSERT_SUCC(access(COMPLEX_CONTENT, F_OK));

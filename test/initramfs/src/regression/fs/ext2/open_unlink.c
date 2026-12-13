@@ -17,12 +17,12 @@
 
 static void ensure_dir(const char *path)
 {
-	ASSERT_RES(mkdir(path, 0755), _ret >= 0 || errno == EEXIST);
+	ASSERT(mkdir(path, 0755) >= 0 || errno == EEXIST);
 }
 
 static void remove_file_if_exists(const char *path)
 {
-	ASSERT_RES(unlink(path), _ret == 0 || errno == ENOENT);
+	ASSERT(unlink(path) == 0 || errno == ENOENT);
 }
 
 FN_BEFORE_ALL(setup_base_dir)
@@ -49,7 +49,9 @@ FN_TEST(fork_shares_fd_offset)
 
 	/* Parent: wait for child, then write "CC" at offset 6 */
 	int status;
-	ASSERT_SUCC(waitpid(pid, &status, 0));
+	ASSERT_RES(waitpid(pid, &status, 0),
+		   _ret == pid && WIFEXITED(status) &&
+			   WEXITSTATUS(status) == EXIT_SUCCESS);
 	ASSERT_RES(write(fd, "CC", 2), _ret == 2);
 
 	ASSERT_SUCC(close(fd));
@@ -59,7 +61,7 @@ FN_TEST(fork_shares_fd_offset)
 
 	char buf[16] = { 0 };
 	ASSERT_RES(read(fd, buf, sizeof(buf)), _ret == 8);
-	ASSERT_RES(memcmp(buf, "AAAABBCC", 8), _ret == 0);
+	ASSERT(memcmp(buf, "AAAABBCC", 8) == 0);
 
 	ASSERT_SUCC(close(fd));
 	remove_file_if_exists(FILE_FORK);
@@ -74,6 +76,7 @@ FN_TEST(append_two_writers)
 
 	pid_t pid = ASSERT_RES(fork(), _ret >= 0);
 	if (pid == 0) {
+		die_with_worker();
 		for (int i = 0; i < 10; i++)
 			ASSERT_RES(write(fd, "CHILD\n", 6), _ret == 6);
 		ASSERT_SUCC(close(fd));
@@ -84,7 +87,9 @@ FN_TEST(append_two_writers)
 		ASSERT_RES(write(fd, "PARENT", 6), _ret == 6);
 
 	int status;
-	ASSERT_SUCC(waitpid(pid, &status, 0));
+	ASSERT_RES(waitpid(pid, &status, 0),
+		   _ret == pid && WIFEXITED(status) &&
+			   WEXITSTATUS(status) == EXIT_SUCCESS);
 	ASSERT_SUCC(close(fd));
 
 	/* Reopen and verify total length */

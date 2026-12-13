@@ -76,6 +76,7 @@ static pid_t spawn_target_process(bool drop_ptrace_cap)
 			   _ret == (ssize_t)strlen(TEST_CONTENT));
 		ASSERT_SUCC(dup2(fd, TARGET_FD));
 		ASSERT_SUCC(close(fd));
+		die_with_worker();
 		ASSERT_RES(write(ready_pipe[1], "1", 1), _ret == 1);
 		ASSERT_SUCC(close(ready_pipe[1]));
 
@@ -106,67 +107,55 @@ FN_BEFORE_ALL(save_initial_scope)
 
 FN_TEST(procfs_roundtrip)
 {
-	ASSERT_SUCC(write_scope(YAMA_SCOPE_DISABLED));
-	ASSERT_RES(read_scope(), _ret == YAMA_SCOPE_DISABLED);
+	pid_t pid = ASSERT_SUCC(fork());
+	if (pid == 0) {
+		ASSERT_SUCC(write_scope(YAMA_SCOPE_DISABLED));
+		ASSERT_RES(read_scope(), _ret == YAMA_SCOPE_DISABLED);
+		_exit(EXIT_SUCCESS);
+	}
 
+	bool ok = wait_for_child_success(pid);
 	ASSERT_SUCC(write_scope(saved_scope));
+	ASSERT(ok);
 	ASSERT_RES(read_scope(), _ret == saved_scope);
+}
+
+static void check_sibling_access(int scope)
+{
+	pid_t target_pid = spawn_target_process(true);
+	pid_t sibling = fork();
+	if (sibling == 0) {
+		ASSERT_SUCC(write_scope(scope));
+		drop_capability(CAP_SYS_PTRACE);
+
+		int pidfd = ASSERT_SUCC(pidfd_open_syscall(target_pid));
+		if (scope == YAMA_SCOPE_RELATIONAL) {
+			ASSERT_ERRNO(pidfd_getfd_syscall(pidfd, TARGET_FD),
+				     EPERM);
+		} else {
+			int fd = ASSERT_SUCC(
+				pidfd_getfd_syscall(pidfd, TARGET_FD));
+			char buf[32] = { 0 };
+			ASSERT_SUCC(pread(fd, buf, sizeof(buf) - 1, 0));
+			ASSERT_SUCC(close(fd));
+			ASSERT(strcmp(buf, TEST_CONTENT) == 0);
+		}
+		ASSERT_SUCC(close(pidfd));
+		_exit(EXIT_SUCCESS);
+	}
+
+	bool ok = wait_for_child_success(sibling);
+	cleanup_target_process(target_pid);
+	ASSERT_SUCC(write_scope(saved_scope));
+	ASSERT(ok);
 }
 
 FN_TEST(relational_denies_sibling_pidfd_getfd)
 {
-	ASSERT_SUCC(write_scope(YAMA_SCOPE_RELATIONAL));
-	pid_t target_pid = ASSERT_SUCC(spawn_target_process(true));
-	pid_t attacker_pid = ASSERT_SUCC(fork());
-
-	if (attacker_pid == 0) {
-		drop_capability(CAP_SYS_PTRACE);
-
-		int pidfd = ASSERT_SUCC(pidfd_open_syscall(target_pid));
-
-		ASSERT_RES(pidfd_getfd_syscall(pidfd, TARGET_FD),
-			   _ret < 0 && errno == EPERM);
-		ASSERT_SUCC(close(pidfd));
-		_exit(EXIT_SUCCESS);
-	}
-
-	int status = 0;
-	ASSERT_RES(waitpid(attacker_pid, &status, 0),
-		   WIFEXITED(status) && WEXITSTATUS(status) == 0);
-
-	cleanup_target_process(target_pid);
-	ASSERT_SUCC(write_scope(saved_scope));
+	check_sibling_access(YAMA_SCOPE_RELATIONAL);
 }
 
 FN_TEST(disabled_allows_sibling_pidfd_getfd)
 {
-	ASSERT_SUCC(write_scope(YAMA_SCOPE_DISABLED));
-	pid_t target_pid = ASSERT_SUCC(spawn_target_process(true));
-	pid_t attacker_pid = ASSERT_SUCC(fork());
-
-	if (attacker_pid == 0) {
-		drop_capability(CAP_SYS_PTRACE);
-
-		int pidfd = ASSERT_SUCC(pidfd_open_syscall(target_pid));
-		int duplicated_fd =
-			ASSERT_SUCC(pidfd_getfd_syscall(pidfd, TARGET_FD));
-
-		char buf[32] = { 0 };
-		ssize_t len = ASSERT_SUCC(
-			pread(duplicated_fd, buf, sizeof(buf) - 1, 0));
-		ASSERT_SUCC(close(duplicated_fd));
-		ASSERT_SUCC(close(pidfd));
-
-		buf[len] = '\0';
-		ASSERT_RES(strcmp(buf, TEST_CONTENT), _ret == 0);
-
-		_exit(EXIT_SUCCESS);
-	}
-
-	int status = 0;
-	ASSERT_RES(waitpid(attacker_pid, &status, 0),
-		   WIFEXITED(status) && WEXITSTATUS(status) == 0);
-
-	cleanup_target_process(target_pid);
-	ASSERT_SUCC(write_scope(saved_scope));
+	check_sibling_access(YAMA_SCOPE_DISABLED);
 }

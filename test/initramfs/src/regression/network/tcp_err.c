@@ -48,9 +48,9 @@ FN_BEFORE_ALL(setup)
 	sk_connected =
 		ASSERT_SUCC(socket(PF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0));
 	sk_addr.sin_port = S_PORT;
-	ASSERT_RES(connect(sk_connected, (struct sockaddr *)&sk_addr,
-			   sizeof(sk_addr)),
-		   _ret < 0 && errno == EINPROGRESS);
+	ASSERT_ERRNO(connect(sk_connected, (struct sockaddr *)&sk_addr,
+			     sizeof(sk_addr)),
+		     EINPROGRESS);
 
 	struct sockaddr addr;
 	socklen_t addrlen = sizeof(addr);
@@ -308,7 +308,7 @@ FN_TEST(connect)
 
 	ASSERT_ERRNO(connect(sk_listen, psaddr, addrlen), EISCONN);
 
-	ASSERT_ERRNO(connect(sk_connected, psaddr, addrlen), 0);
+	ASSERT_SUCC(connect(sk_connected, psaddr, addrlen));
 
 	ASSERT_ERRNO(connect(sk_connected, psaddr, addrlen), EISCONN);
 
@@ -535,16 +535,20 @@ FN_TEST(sendmsg_and_recvmsg)
 	// TEST CASE 5: Send a large buffer
 
 	int big_buffer_size = 1000000;
-	char *big_buffer = (char *)calloc(0, big_buffer_size);
+	char *big_buffer = calloc(1, big_buffer_size);
+	ASSERT(big_buffer != NULL);
 	iov[0].iov_base = big_buffer;
 	iov[0].iov_len = big_buffer_size;
-	msg.msg_iovlen = 2;
+	msg.msg_iovlen = 1;
 
 	int sndbuf = 0;
 	socklen_t optlen = sizeof(sndbuf);
 	ASSERT_SUCC(getsockopt(sk_accepted, SOL_SOCKET, SO_SNDBUF, &sndbuf,
 			       &optlen));
-	ASSERT_RES(sendmsg(sk_accepted, &msg, 0), _ret <= sndbuf);
+	// The peer does not drain this send.
+	ASSERT_RES(sendmsg(sk_accepted, &msg, MSG_DONTWAIT),
+		   _ret > 0 && _ret <= sndbuf);
+	free(big_buffer);
 }
 
 FN_TEST(self_connect)

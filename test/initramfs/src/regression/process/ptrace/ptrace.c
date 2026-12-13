@@ -44,7 +44,7 @@ static int read_tracer_pid(pid_t pid)
 
 	snprintf(path, sizeof(path), "/proc/%d/status", pid);
 	status_file = fopen(path, "r");
-	ASSERT_RES(0, status_file != NULL);
+	ASSERT(status_file != NULL);
 
 	while (fgets(line, sizeof(line), status_file) != NULL) {
 		if (strncmp(line, "TracerPid:\t", 11) == 0) {
@@ -91,6 +91,7 @@ FN_TEST(ptrace_sigkill_interrupts_ptrace_stop)
 
 	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
+		die_with_worker();
 		ASSERT_SUCC(ptrace(PTRACE_TRACEME, 0, 0, 0));
 		ASSERT_SUCC(raise(SIGSTOP));
 		_exit(1);
@@ -263,6 +264,7 @@ FN_TEST(ptrace_proc_pid_status_reports_tracer_pid)
 		if (read_tracer_pid(getpid()) != 0) {
 			_exit(1);
 		}
+		die_with_worker();
 		ASSERT_SUCC(ptrace(PTRACE_TRACEME, 0, 0, 0));
 		if (read_tracer_pid(getpid()) != getppid()) {
 			_exit(2);
@@ -287,6 +289,7 @@ FN_TEST(ptrace_invalid_op_fails_with_eio)
 
 	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
+		die_with_worker();
 		ASSERT_SUCC(ptrace(PTRACE_TRACEME, 0, 0, 0));
 		ASSERT_SUCC(raise(SIGSTOP));
 		_exit(0);
@@ -325,6 +328,7 @@ FN_TEST(ptrace_cont_non_stopped_tracee_fails_with_esrch)
 {
 	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
+		die_with_worker();
 		sleep(30);
 		_exit(0);
 	}
@@ -342,6 +346,7 @@ FN_TEST(ptrace_wait_nohang_on_running_tracee)
 
 	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
+		die_with_worker();
 		ASSERT_SUCC(ptrace(PTRACE_TRACEME, 0, 0, 0));
 		ASSERT_SUCC(raise(SIGSTOP));
 		for (;;) {
@@ -355,6 +360,8 @@ FN_TEST(ptrace_wait_nohang_on_running_tracee)
 			   WSTOPSIG(status) == SIGSTOP);
 	ASSERT_SUCC(ptrace(PTRACE_CONT, pid, 0, 0));
 	ASSERT_RES(waitpid(pid, &status, WNOHANG), _ret == 0);
+	// Unlike an untraced child, this child is traced but running.
+	ASSERT_ERRNO(ptrace(PTRACE_CONT, pid, 0, 0), ESRCH);
 	ASSERT_SUCC(kill(pid, SIGKILL));
 	ASSERT_RES(waitpid(pid, &status, 0),
 		   _ret == pid && WIFSIGNALED(status));
@@ -377,7 +384,8 @@ FN_TEST(ptrace_wait_nowait_does_not_consume_ptrace_stop)
 		   _ret == 0 && info.si_code == CLD_TRAPPED &&
 			   info.si_status == SIGUSR1);
 	int status = 0;
-	ASSERT_RES(waitpid(pid, &status, 0),
+	// The stop must already be pending after WNOWAIT.
+	ASSERT_RES(waitpid(pid, &status, WNOHANG),
 		   _ret == pid && WIFSTOPPED(status) &&
 			   WSTOPSIG(status) == SIGUSR1);
 	ASSERT_SUCC(ptrace(PTRACE_CONT, pid, 0, 0));
@@ -394,6 +402,7 @@ FN_TEST(ptrace_multiple_tracees)
 	for (int i = 0; i < TRACEE_COUNT; i++) {
 		pids[i] = ASSERT_SUCC(fork());
 		if (pids[i] == 0) {
+			die_with_worker();
 			ASSERT_SUCC(ptrace(PTRACE_TRACEME, 0, 0, 0));
 			ASSERT_SUCC(raise(SIGTERM));
 			_exit(0);
@@ -413,7 +422,7 @@ FN_TEST(ptrace_multiple_tracees)
 				break;
 			}
 		}
-		ASSERT_RES(found, _ret == 1);
+		ASSERT(found == 1);
 		stop_count++;
 	}
 
@@ -434,7 +443,7 @@ FN_TEST(ptrace_multiple_tracees)
 				break;
 			}
 		}
-		ASSERT_RES(found, _ret == 1);
+		ASSERT(found == 1);
 		exit_count++;
 	}
 }
@@ -443,8 +452,9 @@ FN_TEST(ptrace_kill_from_signal_stop)
 {
 	SKIP_TEST_IF(read_yama_scope() == YAMA_SCOPE_NO_ATTACH);
 
-	int *flag = ASSERT_SUCC(mmap(NULL, 4096, PROT_READ | PROT_WRITE,
-				     MAP_SHARED | MAP_ANONYMOUS, -1, 0));
+	int *flag = mmap(NULL, 4096, PROT_READ | PROT_WRITE,
+			 MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	ASSERT(flag != MAP_FAILED);
 
 	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
@@ -479,6 +489,7 @@ FN_TEST(ptrace_syscall_stop_wait_continue)
 
 	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
+		die_with_worker();
 		ASSERT_SUCC(ptrace(PTRACE_TRACEME, 0, 0, 0));
 		ASSERT_SUCC(raise(SIGSTOP));
 		ASSERT_SUCC(syscall(SYS_getppid));
@@ -517,16 +528,16 @@ FN_TEST(ptrace_peek_poke_data)
 	if (pid == 0) {
 		ASSERT_SUCC(close(pipefd[0]));
 
-		unsigned long *word =
-			ASSERT_RES(mmap(NULL, 4096, PROT_READ | PROT_WRITE,
-					MAP_PRIVATE | MAP_ANONYMOUS, -1, 0),
-				   _ret != MAP_FAILED);
+		unsigned long *word = mmap(NULL, 4096, PROT_READ | PROT_WRITE,
+					   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+		ASSERT(word != MAP_FAILED);
 		*word = 0x0123456789abcdefUL;
 
 		unsigned long addr = (unsigned long)word;
 		ASSERT_SUCC(write(pipefd[1], &addr, sizeof(addr)));
 		ASSERT_SUCC(close(pipefd[1]));
 
+		die_with_worker();
 		ASSERT_SUCC(ptrace(PTRACE_TRACEME, 0, 0, 0));
 		ASSERT_SUCC(raise(SIGSTOP));
 
@@ -556,16 +567,20 @@ FN_TEST(ptrace_peek_poke_data)
 
 	unsigned long proc_word = read_proc_mem_word(proc_mem_fd, addr);
 
-	ASSERT_RES(ptrace(PTRACE_PEEKDATA, pid, (void *)addr, 0),
-		   _ret == proc_word);
-	ASSERT_RES(ptrace(PTRACE_PEEKTEXT, pid, (void *)addr, 0),
-		   _ret == proc_word);
+	errno = 0;
+	unsigned long data = ptrace(PTRACE_PEEKDATA, pid, (void *)addr, 0);
+	int data_errno = errno;
+	ASSERT(data_errno == 0 && data == proc_word);
+	errno = 0;
+	unsigned long text = ptrace(PTRACE_PEEKTEXT, pid, (void *)addr, 0);
+	int text_errno = errno;
+	ASSERT(text_errno == 0 && text == proc_word);
 
 	unsigned long new_value = 0x0fedcba987654321UL;
 	ASSERT_SUCC(ptrace(PTRACE_POKEDATA, pid, (void *)addr, new_value));
-	ASSERT_RES(read_proc_mem_word(proc_mem_fd, addr), _ret == new_value);
+	ASSERT(read_proc_mem_word(proc_mem_fd, addr) == new_value);
 	ASSERT_SUCC(ptrace(PTRACE_POKETEXT, pid, (void *)addr, new_value));
-	ASSERT_RES(read_proc_mem_word(proc_mem_fd, addr), _ret == new_value);
+	ASSERT(read_proc_mem_word(proc_mem_fd, addr) == new_value);
 
 	ASSERT_SUCC(close(proc_mem_fd));
 	ASSERT_SUCC(ptrace(PTRACE_CONT, pid, 0, 0));
@@ -578,18 +593,19 @@ FN_TEST(ptrace_traceme_without_cap_sys_ptrace)
 	int old_scope = read_yama_scope();
 	SKIP_TEST_IF(old_scope == YAMA_SCOPE_NO_ATTACH);
 
-	// Ensure Yama relational mode is active so that a tracer without
-	// `CAP_SYS_PTRACE` exercises the ancestor check during `PTRACE_TRACEME`.
-	if (old_scope != YAMA_SCOPE_RELATIONAL) {
+	// Use relational mode to exercise the ancestor check.
+	if (old_scope != YAMA_SCOPE_RELATIONAL)
 		write_yama_scope(YAMA_SCOPE_RELATIONAL);
-	}
 
-	pid_t tracer = ASSERT_SUCC(fork());
+	pid_t tracer = fork();
 	if (tracer == 0) {
+		die_with_worker();
 		drop_capability(CAP_SYS_PTRACE);
+		pid_t tracer_pid = getpid();
 
 		pid_t tracee = ASSERT_SUCC(fork());
 		if (tracee == 0) {
+			die_with_parent(tracer_pid);
 			ASSERT_SUCC(ptrace(PTRACE_TRACEME, 0, 0, 0));
 			ASSERT_SUCC(raise(SIGSTOP));
 			_exit(0);
@@ -606,11 +622,8 @@ FN_TEST(ptrace_traceme_without_cap_sys_ptrace)
 		_exit(0);
 	}
 
-	int status = 0;
-	pid_t waited = waitpid(tracer, &status, 0);
-	if (old_scope != YAMA_SCOPE_RELATIONAL) {
+	bool ok = wait_for_child_success(tracer);
+	if (old_scope != YAMA_SCOPE_RELATIONAL)
 		write_yama_scope(old_scope);
-	}
-	ASSERT_RES(waited, _ret == tracer && WIFEXITED(status) &&
-				   WEXITSTATUS(status) == 0);
+	ASSERT(ok);
 }

@@ -17,7 +17,7 @@
 
 FN_BEFORE_ALL(create_base_dir)
 {
-	ASSERT_RES(mkdir(BASE_DIR, 0755), _ret == 0 || errno == EEXIST);
+	ASSERT(mkdir(BASE_DIR, 0755) == 0 || errno == EEXIST);
 }
 
 FN_TEST(chown_changes_owner)
@@ -28,13 +28,11 @@ FN_TEST(chown_changes_owner)
 	ASSERT_SUCC(chown(TEST_FILE, 1000, 1000));
 
 	struct stat st;
-	ASSERT_SUCC(stat(TEST_FILE, &st));
-	ASSERT_RES(stat(TEST_FILE, &st),
-		   st.st_uid == 1000 && st.st_gid == 1000);
+	int result = stat(TEST_FILE, &st);
 
-	// Restore ownership to root before cleanup
 	ASSERT_SUCC(chown(TEST_FILE, 0, 0));
 	ASSERT_SUCC(unlink(TEST_FILE));
+	ASSERT(result == 0 && st.st_uid == 1000 && st.st_gid == 1000);
 }
 
 FN_TEST(chmod_changes_mode)
@@ -45,9 +43,9 @@ FN_TEST(chmod_changes_mode)
 	ASSERT_SUCC(chmod(TEST_FILE, 0755));
 
 	struct stat st;
-	ASSERT_RES(stat(TEST_FILE, &st), (st.st_mode & 0777) == 0755);
-
+	int result = stat(TEST_FILE, &st);
 	ASSERT_SUCC(unlink(TEST_FILE));
+	ASSERT(result == 0 && (st.st_mode & 0777) == 0755);
 }
 
 FN_TEST(write_updates_mtime)
@@ -96,7 +94,7 @@ static void open_should_succeed(const char *path, int flags)
 
 static void open_should_be_denied(const char *path, int flags)
 {
-	ASSERT_RES(open(path, flags), _ret == -1 && errno == EACCES);
+	ASSERT_ERRNO(open(path, flags), EACCES);
 }
 
 static void probe_group_class(void)

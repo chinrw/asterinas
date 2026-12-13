@@ -12,7 +12,8 @@
 
 FN_TEST(tcp_accept_after_reset)
 {
-	int listener = ASSERT_SUCC(socket(AF_INET, SOCK_STREAM, 0));
+	int listener =
+		ASSERT_SUCC(socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0));
 	struct sockaddr_in listen_addr = {
 		.sin_family = AF_INET,
 		.sin_addr.s_addr = htonl(INADDR_LOOPBACK),

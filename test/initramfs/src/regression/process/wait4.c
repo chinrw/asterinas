@@ -3,6 +3,7 @@
 #include "../common/test.h"
 
 #include <stdlib.h>
+#include <sys/socket.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -13,23 +14,54 @@
 #include <fcntl.h>
 
 static pid_t pid;
+static int sync_fd;
 static int status;
+static bool stop_observed;
+
+static void notify_peer(int fd)
+{
+	ASSERT_RES(write(fd, "R", 1), _ret == 1);
+}
+
+static void wait_for_peer(int fd)
+{
+	char byte;
+	ssize_t n;
+	do {
+		n = read(fd, &byte, 1);
+	} while (n == -1 && errno == EINTR);
+	ASSERT(n == 1);
+}
+
+// The parent waits until the child has armed its parent-death signal
+// and finished the setup that the case intends to exercise.
+static pid_t fork_with_ready_channel(int *fd)
+{
+	int fds[2];
+	ASSERT_SUCC(socketpair(AF_UNIX, SOCK_STREAM, 0, fds));
+	pid_t child = ASSERT_SUCC(fork());
+	if (child == 0) {
+		die_with_worker();
+		ASSERT_SUCC(close(fds[0]));
+		*fd = fds[1];
+		return 0;
+	}
+
+	ASSERT_SUCC(close(fds[1]));
+	*fd = fds[0];
+	wait_for_peer(*fd);
+	return child;
+}
 
 FN_BEFORE_ALL(fork_child)
 {
-	pid = ASSERT_SUCC(fork());
-
+	pid = fork_with_ready_channel(&sync_fd);
 	if (pid == 0) {
-		// Child entering an infinite loop until killed by parent.
-		while (1) {
-			usleep(100);
+		for (;;) {
+			notify_peer(sync_fd);
+			wait_for_peer(sync_fd);
 		}
-
-		exit(EXIT_SUCCESS);
 	}
-
-	// Parent process
-	sleep(1); // Ensure the child process is running
 }
 
 FN_TEST(stop_child)
@@ -42,10 +74,14 @@ FN_TEST(stop_child)
 	status = 0;
 	ASSERT_RES(wait4(pid, &status, WSTOPPED | WNOHANG, NULL),
 		   _ret == 0 && status == 0);
+	stop_observed = true;
 }
 
 FN_TEST(continue_child)
 {
+	// A fresh worker has a running child, so SIGCONT would produce no event.
+	SKIP_TEST_IF(!stop_observed);
+
 	ASSERT_SUCC(kill(pid, SIGCONT));
 	status = 0;
 	ASSERT_RES(wait4(pid, &status, WCONTINUED, NULL),
@@ -81,24 +117,41 @@ FN_TEST(wait_nowait)
 		   _ret == 0 && status == 0);
 }
 
+// Observe each transition without consuming the event being tested.
+// An early SIGCONT can cancel a pending SIGSTOP. The later wait4
+// calls must not block if a pending event is lost.
+static void signal_and_observe(pid_t child, int sig)
+{
+	int event = sig == SIGSTOP ? WSTOPPED : WCONTINUED;
+	ASSERT_SUCC(kill(child, sig));
+	ASSERT_SUCC(waitid(P_PID, child, NULL, event | WNOWAIT));
+}
+
 FN_TEST(wait_stopped_and_continued)
 {
-	ASSERT_SUCC(kill(pid, SIGSTOP));
-	sleep(1);
-	ASSERT_SUCC(kill(pid, SIGCONT));
-	sleep(1);
+	signal_and_observe(pid, SIGSTOP);
+	signal_and_observe(pid, SIGCONT);
 
 	status = 0;
-	ASSERT_RES(wait4(pid, &status, WSTOPPED | WCONTINUED, NULL),
+	ASSERT_RES(wait4(pid, &status, WSTOPPED | WCONTINUED | WNOHANG, NULL),
 		   _ret == pid && WIFCONTINUED(status));
 	status = 0;
 	ASSERT_RES(wait4(pid, &status, WSTOPPED | WCONTINUED | WNOHANG, NULL),
 		   _ret == 0 && status == 0);
 }
 
-FN_TEST(continue_not_stopped)
+// A running child produces no continuation event. Let it return to
+// userspace so the pending SIGCONT cannot race the next SIGSTOP.
+static void continue_running_child(void)
 {
 	ASSERT_SUCC(kill(pid, SIGCONT));
+	notify_peer(sync_fd);
+	wait_for_peer(sync_fd);
+}
+
+FN_TEST(continue_not_stopped)
+{
+	continue_running_child();
 	status = 0;
 	ASSERT_RES(wait4(pid, &status, WCONTINUED | WNOHANG, NULL),
 		   _ret == 0 && status == 0);
@@ -106,18 +159,15 @@ FN_TEST(continue_not_stopped)
 
 FN_TEST(stop_continue_continue)
 {
-	ASSERT_SUCC(kill(pid, SIGSTOP));
-	sleep(1);
-	ASSERT_SUCC(kill(pid, SIGCONT));
-	sleep(1);
-	ASSERT_SUCC(kill(pid, SIGCONT));
-	sleep(1);
+	signal_and_observe(pid, SIGSTOP);
+	signal_and_observe(pid, SIGCONT);
+	continue_running_child();
 
 	status = 0;
 	ASSERT_RES(wait4(pid, &status, WSTOPPED | WNOHANG, NULL),
 		   status == 0 && _ret == 0);
 	status = 0;
-	ASSERT_RES(wait4(pid, &status, WSTOPPED | WCONTINUED, NULL),
+	ASSERT_RES(wait4(pid, &status, WSTOPPED | WCONTINUED | WNOHANG, NULL),
 		   _ret == pid && WIFCONTINUED(status));
 	status = 0;
 	ASSERT_RES(wait4(pid, &status, WSTOPPED | WCONTINUED | WNOHANG, NULL),
@@ -126,18 +176,15 @@ FN_TEST(stop_continue_continue)
 
 FN_TEST(stop_continue_stop)
 {
-	ASSERT_SUCC(kill(pid, SIGSTOP));
-	sleep(1);
-	ASSERT_SUCC(kill(pid, SIGCONT));
-	sleep(1);
-	ASSERT_SUCC(kill(pid, SIGSTOP));
-	sleep(1);
+	signal_and_observe(pid, SIGSTOP);
+	signal_and_observe(pid, SIGCONT);
+	signal_and_observe(pid, SIGSTOP);
 
 	status = 0;
 	ASSERT_RES(wait4(pid, &status, WCONTINUED | WNOHANG, NULL),
-		   status == 0);
+		   _ret == 0 && status == 0);
 	status = 0;
-	ASSERT_RES(wait4(pid, &status, WSTOPPED, NULL),
+	ASSERT_RES(wait4(pid, &status, WSTOPPED | WNOHANG, NULL),
 		   _ret == pid && WIFSTOPPED(status) &&
 			   WSTOPSIG(status) == SIGSTOP);
 	status = 0;
@@ -169,20 +216,22 @@ FN_TEST(stop_stopped)
 		   _ret == 0 && status == 0);
 }
 
-void *thread_func(void *arg)
+static void *wait_for_signal(void *arg)
 {
-	while (1) {
-		sleep(0.1);
-	}
+	(void)arg;
+	pause();
+	return NULL;
 }
 
-void child_process()
+static void multithread_child(int ready_fd)
 {
 	pthread_t t1, t2;
 
-	ASSERT_RES(pthread_create(&t1, NULL, thread_func, NULL), _ret == 0);
-	ASSERT_RES(pthread_create(&t2, NULL, thread_func, NULL), _ret == 0);
+	ASSERT(pthread_create(&t1, NULL, wait_for_signal, NULL) == 0);
+	ASSERT(pthread_create(&t2, NULL, wait_for_signal, NULL) == 0);
 
+	notify_peer(ready_fd);
+	ASSERT_SUCC(close(ready_fd));
 	pthread_join(t1, NULL);
 	pthread_join(t2, NULL);
 
@@ -191,13 +240,11 @@ void child_process()
 
 FN_TEST(multithread)
 {
-	pid_t child_pid = ASSERT_SUCC(fork());
-
-	if (child_pid == 0) {
-		child_process();
-	}
-
-	sleep(1);
+	int ready_fd;
+	pid_t child_pid = fork_with_ready_channel(&ready_fd);
+	if (child_pid == 0)
+		multithread_child(ready_fd);
+	ASSERT_SUCC(close(ready_fd));
 
 	ASSERT_SUCC(kill(child_pid, SIGSTOP));
 	int status = 0;
@@ -224,7 +271,7 @@ void handle_sigtrap(int signum, siginfo_t *_info, void *_context)
 	sigtrap_counter += 1;
 }
 
-void child_process2(int *pipe_fds)
+static void nested_signals_child(int *pipe_fds, int ready_fd)
 {
 	ASSERT_SUCC(close(pipe_fds[0]));
 
@@ -234,6 +281,8 @@ void child_process2(int *pipe_fds)
 
 	new_action.sa_sigaction = handle_sigtrap;
 	ASSERT_SUCC(sigaction(SIGTRAP, &new_action, NULL));
+	notify_peer(ready_fd);
+	ASSERT_SUCC(close(ready_fd));
 
 	while (1) {
 		usleep(100);
@@ -261,14 +310,13 @@ FN_TEST(nested_signals)
 		ASSERT_SUCC(fcntl(fd, F_SETFL, flags | O_NONBLOCK));
 	}
 
-	int child_pid = ASSERT_SUCC(fork());
-
-	if (child_pid == 0) {
-		child_process2(pipe_fds);
-	}
+	int ready_fd;
+	int child_pid = fork_with_ready_channel(&ready_fd);
+	if (child_pid == 0)
+		nested_signals_child(pipe_fds, ready_fd);
+	ASSERT_SUCC(close(ready_fd));
 
 	ASSERT_SUCC(close(pipe_fds[1]));
-	sleep(1);
 
 	char buf[1] = { 0 };
 
@@ -282,8 +330,7 @@ FN_TEST(nested_signals)
 	ASSERT_RES(read(pipe_fds[0], buf, 1), _ret == 1 && buf[0] == 'b');
 
 	// SIGSTOP -> SIGINT -> SIGTRAP -> SIGCONT
-	ASSERT_SUCC(kill(child_pid, SIGSTOP));
-	sleep(1);
+	signal_and_observe(child_pid, SIGSTOP);
 
 	// FIXME: The following two read pipe checks are commented out because
 	// Asterinas currently handles signals with user-provided handlers
@@ -300,7 +347,7 @@ FN_TEST(nested_signals)
 	ASSERT_ERRNO(read(pipe_fds[0], buf, 1), EAGAIN);
 #endif
 
-	ASSERT_RES(wait4(child_pid, &status, WSTOPPED, NULL),
+	ASSERT_RES(wait4(child_pid, &status, WSTOPPED | WNOHANG, NULL),
 		   _ret == child_pid && WIFSTOPPED(status) &&
 			   WSTOPSIG(status) == SIGSTOP);
 
@@ -312,6 +359,8 @@ FN_TEST(nested_signals)
 	ASSERT_RES(wait4(child_pid, &status, WCONTINUED, NULL),
 		   _ret == child_pid && WIFCONTINUED(status));
 
+	ASSERT_SUCC(close(pipe_fds[0]));
+
 	// SIGKILL
 	ASSERT_SUCC(kill(child_pid, SIGKILL));
 	ASSERT_RES(wait4(child_pid, NULL, 0, NULL), _ret == child_pid);
@@ -320,7 +369,7 @@ FN_TEST(nested_signals)
 FN_AFTER_ALL(kill_stopped)
 {
 	ASSERT_SUCC(kill(pid, SIGKILL));
-	sleep(1);
+	ASSERT_SUCC(close(sync_fd));
 	ASSERT_RES(wait4(pid, &status, WSTOPPED, NULL),
 		   _ret == pid && WIFSIGNALED(status) &&
 			   WTERMSIG(status) == SIGKILL);

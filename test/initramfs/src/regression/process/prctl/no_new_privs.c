@@ -20,10 +20,11 @@
 
 static char child_path[PATH_MAX];
 
-static void exec_child(void)
+static void exec_child(bool no_new_privs)
 {
 	char *const argv[] = { CHILD_NAME, NULL };
-	char *const envp[] = { NULL };
+	char *const envp[] = { no_new_privs ? "EXPECT_NO_NEW_PRIVS=1" : NULL,
+			       NULL };
 
 	ASSERT_SUCC(execve(child_path, argv, envp));
 }
@@ -35,8 +36,10 @@ FN_BEFORE_ALL(child_path)
 		readlink("/proc/self/exe", self_path, sizeof(self_path) - 1));
 	self_path[len] = '\0';
 
-	char *path_copy = ASSERT_RES(strdup(self_path), _ret != NULL);
-	char *dir_name = ASSERT_RES(dirname(path_copy), _ret != NULL);
+	char *path_copy = strdup(self_path);
+	ASSERT(path_copy != NULL);
+	char *dir_name = dirname(path_copy);
+	ASSERT(dir_name != NULL);
 
 	ASSERT_RES(snprintf(child_path, sizeof(child_path), "%s/%s", dir_name,
 			    CHILD_NAME),
@@ -53,12 +56,9 @@ FN_TEST(get_set_and_validate_args)
 
 	pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
-		ASSERT_RES(prctl(PR_GET_NO_NEW_PRIVS, 1, 0, 0, 0),
-			   _ret == -1 && errno == EINVAL);
-		ASSERT_RES(prctl(PR_SET_NO_NEW_PRIVS, 0, 0, 0, 0),
-			   _ret == -1 && errno == EINVAL);
-		ASSERT_RES(prctl(PR_SET_NO_NEW_PRIVS, 1, 1, 0, 0),
-			   _ret == -1 && errno == EINVAL);
+		ASSERT_ERRNO(prctl(PR_GET_NO_NEW_PRIVS, 1, 0, 0, 0), EINVAL);
+		ASSERT_ERRNO(prctl(PR_SET_NO_NEW_PRIVS, 0, 0, 0, 0), EINVAL);
+		ASSERT_ERRNO(prctl(PR_SET_NO_NEW_PRIVS, 1, 1, 0, 0), EINVAL);
 		ASSERT_SUCC(prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0));
 		ASSERT_RES(prctl(PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0), _ret == 1);
 		ASSERT_SUCC(prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0));
@@ -109,7 +109,7 @@ FN_TEST(exec_inherits_no_new_privs)
 	pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
 		ASSERT_SUCC(prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0));
-		exec_child();
+		exec_child(true);
 	}
 
 	ASSERT_RES(waitpid(pid, &status, 0),
@@ -117,38 +117,32 @@ FN_TEST(exec_inherits_no_new_privs)
 			   WEXITSTATUS(status) == EXIT_SUCCESS);
 }
 
+static bool run_setuid_child(bool no_new_privs)
+{
+	pid_t pid = fork();
+	if (pid == 0) {
+		if (no_new_privs)
+			ASSERT_SUCC(prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0));
+		ASSERT_SUCC(setuid(NOBODY_UID));
+		exec_child(no_new_privs);
+	}
+
+	return wait_for_child_success(pid);
+}
+
 FN_TEST(no_new_privs_suppresses_setuid_exec)
 {
-	pid_t pid;
-	int status;
 	struct stat child_stat;
-	mode_t child_mode;
 
 	SKIP_TEST_IF(geteuid() != 0);
 
 	ASSERT_SUCC(stat(child_path, &child_stat));
-	child_mode = child_stat.st_mode & 07777;
+	mode_t child_mode = child_stat.st_mode & 07777;
 	ASSERT_SUCC(chmod(child_path, child_mode | S_ISUID));
 
-	pid = ASSERT_SUCC(fork());
-	if (pid == 0) {
-		ASSERT_SUCC(setuid(NOBODY_UID));
-		exec_child();
-	}
-
-	ASSERT_RES(waitpid(pid, &status, 0),
-		   _ret == pid && WIFEXITED(status) &&
-			   WEXITSTATUS(status) == EXIT_SUCCESS);
-
-	pid = ASSERT_SUCC(fork());
-	if (pid == 0) {
-		ASSERT_SUCC(prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0));
-		ASSERT_SUCC(setuid(NOBODY_UID));
-		exec_child();
-	}
-
-	ASSERT_RES(waitpid(pid, &status, 0),
-		   _ret == pid && WIFEXITED(status) &&
-			   WEXITSTATUS(status) == EXIT_SUCCESS);
+	bool control_ok = run_setuid_child(false);
+	bool restricted_ok = run_setuid_child(true);
 	ASSERT_SUCC(chmod(child_path, child_mode));
+	ASSERT(control_ok);
+	ASSERT(restricted_ok);
 }

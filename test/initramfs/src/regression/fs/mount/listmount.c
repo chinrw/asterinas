@@ -6,13 +6,13 @@
 #include <fcntl.h>
 #include <linux/mount.h>
 #include <linux/stat.h>
-#include <sched.h>
 #include <stdint.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
+#include "../../common/mount_namespace.h"
 #include "../../common/test.h"
 
 #define MNT_UNIQUE_ID_MIN ((1ULL << 31) + 1)
@@ -22,7 +22,7 @@
 
 FN_BEFORE_ALL(setup)
 {
-	ASSERT_SUCC(unshare(CLONE_NEWNS));
+	ASSERT_SUCC(isolate_mount_namespace());
 	ASSERT_SUCC(mkdir(LM_PARENT, 0755));
 	ASSERT_SUCC(mount("tmpfs", LM_PARENT, "tmpfs", 0, NULL));
 	ASSERT_SUCC(mkdir(LM_CHILD, 0755));
@@ -51,8 +51,10 @@ FN_TEST(listmount_lsmt_root_lists_root_descendants)
 
 FN_TEST(listmount_lists_descendants_of_specific_parent)
 {
-	uint64_t parent_uid = ASSERT_RES(mount_unique_id(LM_PARENT), _ret != 0);
-	uint64_t child_uid = ASSERT_RES(mount_unique_id(LM_CHILD), _ret != 0);
+	uint64_t parent_uid = mount_unique_id(LM_PARENT);
+	ASSERT(parent_uid != 0);
+	uint64_t child_uid = mount_unique_id(LM_CHILD);
+	ASSERT(child_uid != 0);
 
 	struct mnt_id_req req = {
 		.size = MNT_ID_REQ_SIZE_VER0,
@@ -60,7 +62,7 @@ FN_TEST(listmount_lists_descendants_of_specific_parent)
 	};
 	uint64_t ids[16];
 	ASSERT_RES(syscall(SYS_listmount, &req, ids, 16, 0), _ret == 1);
-	ASSERT_RES(ids[0], _ret == child_uid);
+	ASSERT(ids[0] == child_uid);
 }
 
 FN_TEST(listmount_cursor_paginates)
@@ -74,7 +76,7 @@ FN_TEST(listmount_cursor_paginates)
 				  _ret >= 2);
 
 	for (long i = 1; i < n_total; i++) {
-		ASSERT_RES(first[i], _ret > first[i - 1]);
+		ASSERT(first[i] > first[i - 1]);
 	}
 
 	req.param = first[0];
@@ -96,13 +98,14 @@ FN_TEST(listmount_reverse_inverts_order)
 	long n_desc = ASSERT_RES(syscall(SYS_listmount, &req, desc, 16,
 					 LISTMOUNT_REVERSE),
 				 _ret == n_asc);
-	ASSERT_RES(asc[0], _ret == desc[n_desc - 1]);
-	ASSERT_RES(asc[n_asc - 1], _ret == desc[0]);
+	ASSERT(asc[0] == desc[n_desc - 1]);
+	ASSERT(asc[n_asc - 1] == desc[0]);
 }
 
 FN_TEST(listmount_rejects_unmounted_parent)
 {
-	uint64_t child_uid = ASSERT_RES(mount_unique_id(LM_CHILD), _ret != 0);
+	uint64_t child_uid = mount_unique_id(LM_CHILD);
+	ASSERT(child_uid != 0);
 	ASSERT_SUCC(chdir(LM_CHILD));
 	ASSERT_SUCC(umount(LM_CHILD));
 

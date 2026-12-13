@@ -46,13 +46,11 @@ FN_TEST(short_unaligned_pread_matches_sector_bytes)
 		   _ret == sizeof(reference));
 	ASSERT_RES(pread(fd, short_read, sizeof(short_read), 0),
 		   _ret == sizeof(short_read));
-	ASSERT_RES(memcmp(reference, short_read, sizeof(short_read)),
-		   _ret == 0);
+	ASSERT(memcmp(reference, short_read, sizeof(short_read)) == 0);
 	ASSERT_RES(pread(fd, &small_read, sizeof(small_read), SECTOR_SIZE - 5),
 		   _ret == sizeof(small_read));
-	ASSERT_RES(memcmp(reference + SECTOR_SIZE - 5, &small_read,
-			  sizeof(small_read)),
-		   _ret == 0);
+	ASSERT(memcmp(reference + SECTOR_SIZE - 5, &small_read,
+		      sizeof(small_read)) == 0);
 
 	ASSERT_SUCC(close_block_device(fd));
 }
@@ -63,28 +61,35 @@ FN_TEST(unaligned_pwrite_preserves_sector_bytes)
 {
 	int fd;
 	uint8_t original[SECTOR_SIZE * 2];
+	uint8_t expected[SECTOR_SIZE * 2];
 	uint8_t after[SECTOR_SIZE * 2];
 	uint8_t patch[] = { 'X', 'Y', 'Z' };
 
-	fd = ASSERT_SUCC(open_block_device(BLOCK_VDB_EXFAT));
+	// The first KiB of the ext2 test disk precedes its superblock.
+	// The same write on exFAT would overwrite its boot signature.
+	fd = ASSERT_SUCC(open_block_device(BLOCK_VDA_EXT2));
 
 	ASSERT_RES(pread(fd, original, sizeof(original), 0),
 		   _ret == sizeof(original));
+	// Fresh boot padding is zero. Give the two sectors distinct contents
+	// so that zeroing or copying a neighbor cannot pass the check.
+	memset(expected, 0xa5, SECTOR_SIZE);
+	memset(expected + SECTOR_SIZE, 0x5a, SECTOR_SIZE);
+	ssize_t seeded = pwrite(fd, expected, sizeof(expected), 0);
+
 	// Write three bytes around the first sector boundary. A buggy
 	// read-modify-write path may accidentally change adjacent bytes.
-	ASSERT_RES(pwrite(fd, patch, sizeof(patch), SECTOR_SIZE - 1),
-		   _ret == sizeof(patch));
-	ASSERT_RES(pread(fd, after, sizeof(after), 0), _ret == sizeof(after));
+	ssize_t written = pwrite(fd, patch, sizeof(patch), SECTOR_SIZE - 1);
+	ssize_t nread = pread(fd, after, sizeof(after), 0);
 
-	ASSERT_RES(memcmp(original, after, SECTOR_SIZE - 1), _ret == 0);
-	ASSERT_RES(memcmp(after + SECTOR_SIZE - 1, patch, sizeof(patch)),
-		   _ret == 0);
-	ASSERT_RES(memcmp(original + SECTOR_SIZE + 2, after + SECTOR_SIZE + 2,
-			  sizeof(original) - SECTOR_SIZE - 2),
-		   _ret == 0);
-	// Leave the block device in the same state for later tests.
-	ASSERT_RES(pwrite(fd, original, sizeof(original), 0),
-		   _ret == sizeof(original));
-
+	// Restore both sectors before any check can abort this worker.
+	ssize_t restored = pwrite(fd, original, sizeof(original), 0);
 	ASSERT_SUCC(close_block_device(fd));
+
+	ASSERT(restored == sizeof(original));
+	ASSERT(seeded == sizeof(expected));
+	ASSERT(written == sizeof(patch));
+	ASSERT(nread == sizeof(after));
+	memcpy(expected + SECTOR_SIZE - 1, patch, sizeof(patch));
+	ASSERT(memcmp(expected, after, sizeof(expected)) == 0);
 }
