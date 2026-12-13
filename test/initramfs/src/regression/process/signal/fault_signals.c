@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 
+#define _GNU_SOURCE
+
+#include <signal.h>
+#include <stdint.h>
+#include <ucontext.h>
 #include <unistd.h>
 #include <sys/wait.h>
 
@@ -89,6 +94,83 @@ FN_TEST(br_exception_cannot_be_generated)
 
 	// "When Intel MPX is not enabled or not present, all Intel MPX
 	// instructions behave as NOP."
+	TEST_RES(waitpid(pid, &status, 0),
+		 _ret == pid && WIFEXITED(status) &&
+			 WEXITSTATUS(status) == EXIT_SUCCESS);
+}
+END_TEST()
+
+#define NONCANONICAL_RIP ((uintptr_t)0xdead000000000000ULL)
+
+static void verify_noncanonical_rip_sigsegv(int sig, siginfo_t *info,
+					    void *uctx)
+{
+	ucontext_t *uc = (ucontext_t *)uctx;
+	int ok = sig == SIGSEGV && info != NULL && uc != NULL &&
+		 info->si_code == SI_KERNEL && info->si_addr == NULL &&
+		 (uintptr_t)uc->uc_mcontext.gregs[REG_RIP] == NONCANONICAL_RIP;
+
+	_exit(ok ? EXIT_SUCCESS : EXIT_FAILURE);
+}
+
+static void set_noncanonical_rip_on_sigreturn(int sig, siginfo_t *info,
+					      void *uctx)
+{
+	(void)sig;
+	(void)info;
+
+	ucontext_t *uc = (ucontext_t *)uctx;
+	uc->uc_mcontext.gregs[REG_RIP] = (greg_t)NONCANONICAL_RIP;
+}
+
+static void trigger_noncanonical_rip_via_sigreturn(void)
+{
+	struct sigaction sa_segv = { 0 };
+	sa_segv.sa_sigaction = verify_noncanonical_rip_sigsegv;
+	sa_segv.sa_flags = SA_SIGINFO;
+	CHECK(sigaction(SIGSEGV, &sa_segv, NULL));
+
+	struct sigaction sa_usr1 = { 0 };
+	sa_usr1.sa_sigaction = set_noncanonical_rip_on_sigreturn;
+	sa_usr1.sa_flags = SA_SIGINFO;
+	CHECK(sigaction(SIGUSR1, &sa_usr1, NULL));
+
+	CHECK(raise(SIGUSR1));
+	_exit(EXIT_FAILURE);
+}
+
+static void trigger_noncanonical_rip_via_sigaction(void)
+{
+	struct sigaction sa_segv = { 0 };
+	sa_segv.sa_sigaction = verify_noncanonical_rip_sigsegv;
+	sa_segv.sa_flags = SA_SIGINFO;
+	CHECK(sigaction(SIGSEGV, &sa_segv, NULL));
+
+	struct sigaction sa_usr1 = { 0 };
+	sa_usr1.sa_handler = (void (*)(int))NONCANONICAL_RIP;
+	CHECK(sigaction(SIGUSR1, &sa_usr1, NULL));
+
+	CHECK(raise(SIGUSR1));
+	_exit(EXIT_FAILURE);
+}
+
+FN_TEST(noncanonical_rip_to_sigsegv)
+{
+	pid_t pid;
+	int status;
+
+	pid = TEST_SUCC(fork());
+	if (pid == 0) {
+		trigger_noncanonical_rip_via_sigreturn();
+	}
+	TEST_RES(waitpid(pid, &status, 0),
+		 _ret == pid && WIFEXITED(status) &&
+			 WEXITSTATUS(status) == EXIT_SUCCESS);
+
+	pid = TEST_SUCC(fork());
+	if (pid == 0) {
+		trigger_noncanonical_rip_via_sigaction();
+	}
 	TEST_RES(waitpid(pid, &status, 0),
 		 _ret == pid && WIFEXITED(status) &&
 			 WEXITSTATUS(status) == EXIT_SUCCESS);

@@ -18,12 +18,13 @@ use x86_64::registers::{
 use crate::{
     arch::{
         irq::HwIrqLine,
+        mm::PagingConsts,
         trap::{RawUserContext, TrapFrame},
     },
     cpu::PrivilegeLevel,
     debug,
     irq::{DisabledLocalIrqGuard, call_irq_callback_functions},
-    mm::Vaddr,
+    mm::{PagingConstsTrait, Vaddr},
     user::{ReturnReason, UserContextApi, UserContextApiInternal, UserModeHooks},
 };
 
@@ -361,11 +362,24 @@ impl UserContext {
 
 impl UserContextApiInternal for UserContext {
     fn execute<T: UserModeHooks>(&mut self, hooks: &T) -> ReturnReason {
+        const GENERAL_PROTECTION_FAULT_TRAPNUM: usize = 13;
         const SYSCALL_TRAPNUM: usize = 0x100;
 
         // Return when it is syscall or cpu exception type is Fault or Trap.
         loop {
             crate::task::scheduler::might_preempt();
+
+            // A non-canonical RIP causes `iretq` to raise `#GP(0)` in ring 0
+            // (Intel SDM, Vol. 2, "IRET/IRETD/IRETQ", 64-Bit Mode Exceptions)
+            // after `swapgs` has already restored the user GSBASE. Reject it
+            // before entering trap-return assembly and report the same `#GP(0)`
+            // as a user exception.
+            if !is_canonical_vaddr(self.user_context.general.rip) {
+                self.user_context.trap_num = GENERAL_PROTECTION_FAULT_TRAPNUM;
+                self.user_context.error_code = 0;
+                self.exception = Some(CpuException::GeneralProtectionFault(None));
+                return ReturnReason::UserException;
+            }
 
             let irq_guard = crate::irq::disable_local();
             hooks.pre_user_run(&irq_guard);
@@ -813,5 +827,60 @@ pub(in crate::arch) fn enable_essential_features() {
             // Flush out any pending x87 state.
             core::arch::asm!("fninit");
         }
+    }
+}
+
+/// Returns whether `addr` is a canonical virtual address for the current paging mode.
+const fn is_canonical_vaddr(addr: Vaddr) -> bool {
+    const SHIFT: u32 = usize::BITS - PagingConsts::ADDRESS_WIDTH as u32;
+    (((addr as isize) << SHIFT) >> SHIFT) as usize == addr
+}
+
+#[cfg(ktest)]
+mod test {
+    use super::*;
+    use crate::prelude::*;
+
+    #[ktest]
+    fn canonical_vaddr_boundaries() {
+        let half_bits = PagingConsts::ADDRESS_WIDTH - 1;
+        let max_lower = (1usize << half_bits) - 1;
+        let min_noncanonical = 1usize << half_bits;
+        let min_upper = usize::MAX << half_bits;
+        let max_noncanonical = min_upper - 1;
+
+        assert!(is_canonical_vaddr(0));
+        assert!(is_canonical_vaddr(max_lower));
+        assert!(!is_canonical_vaddr(min_noncanonical));
+        assert!(!is_canonical_vaddr(0xdead_0000_0000_0000));
+        assert!(!is_canonical_vaddr(max_noncanonical));
+        assert!(is_canonical_vaddr(min_upper));
+        assert!(is_canonical_vaddr(usize::MAX));
+    }
+
+    #[ktest]
+    fn noncanonical_rip_reports_gpf() {
+        struct PanicOnUserRunHooks;
+
+        impl UserModeHooks for PanicOnUserRunHooks {
+            fn pre_user_run(&self, _guard: &DisabledLocalIrqGuard) {
+                panic!("pre_user_run must not be called for non-canonical RIP");
+            }
+        }
+
+        let mut ctx = UserContext::default();
+        ctx.user_context.trap_num = 0x100;
+        ctx.user_context.error_code = 0xdead;
+        ctx.set_rip(0xdead_0000_0000_0000);
+
+        let reason = ctx.execute(&PanicOnUserRunHooks);
+        assert_eq!(reason, ReturnReason::UserException);
+        assert_eq!(
+            ctx.take_exception(),
+            Some(CpuException::GeneralProtectionFault(None))
+        );
+        assert_eq!(ctx.rip(), 0xdead_0000_0000_0000);
+        assert_eq!(ctx.as_trap_frame().trap_num, 13);
+        assert_eq!(ctx.as_trap_frame().error_code, 0);
     }
 }
