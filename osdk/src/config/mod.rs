@@ -16,7 +16,9 @@ use std::{
 };
 
 use linux_bzimage_builder::PayloadEncoding;
-use scheme::{Action, ActionChoice, ActionScheme, BootMethod, BootProtocol, Build, Scheme};
+use scheme::{
+    Action, ActionChoice, ActionScheme, BootMethod, BootProtocol, Build, KernelSource, Scheme,
+};
 
 use crate::{
     arch::{self, Arch},
@@ -121,7 +123,7 @@ fn apply_boot_args(action: &mut ActionScheme, args: &CommonArgs, work_dir: &Path
 
 fn prepare_qemu(action: &mut ActionScheme, args: &CommonArgs, work_dir: &Path) {
     let qemu = action.qemu.get_or_insert_default();
-    qemu.apply_args(&args.qemu, work_dir);
+    qemu.apply_args(&args.qemu, work_dir, KernelSource::Project);
     if let Some(options) = &args.bootdev_append_options {
         qemu.bootdev_append_options = Some(options.clone());
     }

@@ -26,7 +26,9 @@ The interval between samples in seconds (default 0.1).
 
 `--parse <PATH>`:
 
-Parse a collected JSON profile file into other formats.
+Parse a collected JSON profile without loading a project.
+If the output format is also JSON,
+OSDK prints a warning and leaves both files unchanged.
 
 `--format <FORMAT>`:
 
@@ -48,8 +50,9 @@ The mask of the CPU to generate traces for in the output profile data
 
 The path to the output profile data file.
 
-If the user does not specify the output path, it will be generated from
-the crate name, current time stamp and the format.
+With `--parse`, the default output path replaces the input file's extension
+with the one for the requested format.
+When collecting a new profile, OSDK uses the crate name, timestamp and format.
 
 ## Examples
 

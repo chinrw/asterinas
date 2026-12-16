@@ -25,36 +25,30 @@ comma separated configuration list:
  - `vscode`: generate a '.vscode/launch.json' for debugging with Visual Studio Code
     (Requires [CodeLLDB](https://marketplace.visualstudio.com/items?itemName=vadimcn.vscode-lldb)).
 
-Besides, to collect coverage data, we can use option `--coverage`. This option
-enables the coverage feature and collect coverage data to `coverage.profraw` when exit.
-
 See [Debug Command](debug.md) to interact with the GDB server in terminal.
+
+Use `--coverage` to enable kernel coverage.
+When the kernel reports a coverage buffer in the configured QEMU log,
+OSDK asks QEMU to save it to `coverage.profraw` before shutdown.
+A malformed record or an unconfirmed save fails the run.
+If the kernel reports no buffer, OSDK leaves any existing file untouched.
 
 ## Examples
 
-Launch a debug server via QEMU with an unix socket stub, e.g. `.debug`:
+Start a GDB server on the Unix socket `.debug`:
 
 ```bash
 cargo osdk run --gdb-server addr=.debug
-
-```bash
-cargo osdk run --gdb-server --gdb-server-addr .debug
 ```
 
-Launch a debug server via QEMU with a TCP stub, e.g., `localhost:1234`:
+Start a GDB server on TCP port 1234:
 
 ```bash
 cargo osdk run --gdb-server addr=:1234
 ```
 
-Launch a debug server via QEMU and use VSCode to interact with:
+Wait for a GDB client and generate a VS Code launch configuration:
 
 ```bash
 cargo osdk run --gdb-server wait-client,vscode,addr=:1234
-```
-
-Launch a debug server via QEMU and use VSCode to interact with:
-
-```bash
-cargo osdk run --gdb-server --gdb-vsc --gdb-server-addr :1234
 ```

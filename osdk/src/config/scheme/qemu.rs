@@ -69,6 +69,13 @@ impl Default for Qemu {
     }
 }
 
+/// The kernel source determines which project services are available.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum KernelSource {
+    Project,
+    Prebuilt,
+}
+
 impl Qemu {
     pub(crate) fn argv(&self) -> Vec<String> {
         split_args(&self.args)
@@ -76,9 +83,13 @@ impl Qemu {
 }
 
 impl QemuScheme {
-    pub(crate) fn apply_args(&mut self, args: &QemuArgs, work_dir: &Path) {
+    pub(crate) fn apply_args(&mut self, args: &QemuArgs, work_dir: &Path, source: KernelSource) {
         let resolve_fn = |path: &Path| {
-            path.canonicalize().unwrap_or_else(|err| {
+            let result = match source {
+                KernelSource::Project => path.canonicalize(),
+                KernelSource::Prebuilt => std::path::absolute(path),
+            };
+            result.unwrap_or_else(|err| {
                 error_msg!("cannot resolve {}: {err}", path.display());
                 process::exit(Errno::GetMetadata as _);
             })
@@ -90,12 +101,17 @@ impl QemuScheme {
                 .take()
                 .map(|path| resolve_fn(&work_dir.join(path))),
         };
+        let mut daemon_dir = work_dir;
         if !args.daemons.is_empty() {
             self.with_daemons = Some(parse_daemons(&args.daemons));
+            // Project Makefiles pass daemon paths relative to the workspace.
+            if source == KernelSource::Prebuilt {
+                daemon_dir = Path::new(".");
+            }
         }
         if let Some(daemons) = &mut self.with_daemons {
             for daemon in daemons {
-                daemon.path = resolve_fn(&work_dir.join(&daemon.path));
+                daemon.path = resolve_fn(&daemon_dir.join(&daemon.path));
             }
         }
         let manifest_args = self
@@ -103,7 +119,7 @@ impl QemuScheme {
             .as_deref()
             .map(|args| eval_args(work_dir, args))
             .unwrap_or_default();
-        self.args = Some(merge_args(&manifest_args, &args.args));
+        self.args = Some(merge_args(&manifest_args, &args.args, source));
     }
 
     pub fn inherit(&mut self, from: &Self) {
@@ -168,7 +184,7 @@ const APPENDED_WITH_VALUE: &[&str] = &[
     "-cdrom",
 ];
 
-fn merge_args(manifest: &str, groups: &[String]) -> String {
+fn merge_args(manifest: &str, groups: &[String], source: KernelSource) -> String {
     let mut options = parse_options(manifest);
     // Older manifests escaped the JSON delimiters in `-object '{ \"id\": ... }'`.
     // Decode only that extra layer, never quotes in Bash commands or valid JSON.
@@ -198,7 +214,7 @@ fn merge_args(manifest: &str, groups: &[String]) -> String {
     }
 
     for option in &options {
-        option.check();
+        option.check(source);
     }
     // Keep the existing bundle format and quote each argument exactly once.
     let words = options
@@ -230,13 +246,17 @@ impl QemuArg {
         }
     }
 
-    fn check(&self) {
+    fn check(&self, source: KernelSource) {
         let name = self.name().split('=').next().unwrap();
         if matches!(name, "-kernel" | "-initrd" | "-append") {
             error_msg!(
                 "QEMU option `{}` conflicts with the kernel arguments",
                 self.key
             );
+            process::exit(Errno::ParseMetadata as _);
+        }
+        if name == "-daemonize" && source == KernelSource::Prebuilt {
+            error_msg!("QEMU must stay in the foreground");
             process::exit(Errno::ParseMetadata as _);
         }
         if name == "-machine"
@@ -340,6 +360,8 @@ fn eval_args(work_dir: &Path, template: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::KernelSource;
+
     #[test]
     fn recognize_aliases_without_rewriting_argv() {
         let options = super::parse_options("--no-reboot ---daemonize -display none");
@@ -354,6 +376,7 @@ mod tests {
             let args = super::merge_args(
                 &format!("{slot} old.img -drive file=one.img"),
                 &[format!("{slot} -m -drive file=two.img")],
+                KernelSource::Project,
             );
             assert_eq!(
                 super::split_args(&args),
@@ -375,6 +398,7 @@ mod tests {
         let args = super::merge_args(
             &format!("-enable-kvm -object '{object}'"),
             &["-drive if=none,id=disk -set drive.disk.readonly=on".into()],
+            KernelSource::Project,
         );
         assert_eq!(
             super::split_args(&args),

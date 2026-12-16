@@ -26,7 +26,7 @@ pub enum ProjectType {
 }
 
 /// The osdk manifest from configuration file `OSDK.toml`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct TomlManifest {
     #[cfg_attr(not(test), expect(dead_code))]
     pub project_type: Option<ProjectType>,
@@ -46,6 +46,14 @@ impl TomlManifest {
             let root = Path::new(metadata["workspace_root"].as_str().unwrap());
             Self::from_file(&root.join("OSDK.toml"))
         })
+    }
+
+    /// Loads the requested manifest or the local one, defaulting to no settings
+    /// only when the implicit local file is absent.
+    pub(crate) fn load_standalone(path: Option<&Path>) -> Self {
+        path.map(Self::from_file)
+            .or_else(Self::load_local)
+            .unwrap_or_default()
     }
 
     fn load_local() -> Option<Self> {
