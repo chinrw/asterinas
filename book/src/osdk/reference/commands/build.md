@@ -46,9 +46,9 @@ or append values in `OSDK.toml`.
 The allowed values for each option can be found
 in the [Manifest Documentation](../manifest.md).
 
-- `--kcmd-args <ARGS>`:
+- `--kcmd-args=<ARGS>`:
 Command line arguments for the guest kernel
-- `--init-args <ARGS>`:
+- `--init-args=<ARGS>`:
 Command line arguments for the init process
 - `--initramfs <PATH>`:
 Path of the initramfs
@@ -62,9 +62,9 @@ The boot protocol for booting the kernel
 To display the GRUB menu if booting with GRUB
 - `--qemu-exe <FILE>`:
 The QEMU executable file
-- `--qemu-args <ARGS>`:
+- `--qemu-args=<ARGS>`:
 Extra arguments for running QEMU
-- `--qemu-with-daemon <COMMAND>`:
+- `--qemu-with-daemon=<COMMAND>`:
 Host daemon to run alongside QEMU, including its path and optional arguments.
 - `--strip-elf`:
 Whether to strip the built kernel ELF using `rust-strip`
@@ -86,5 +86,5 @@ cargo osdk build --initramfs="./initramfs.cpio.gz" --grub-boot-protocol="multibo
 to init process arguments:
 
 ```bash
-cargo osdk build --init_args="sh" --init_args="-l"
+cargo osdk build --init-args="sh" --init-args="-l"
 ```
