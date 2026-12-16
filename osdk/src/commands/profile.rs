@@ -25,7 +25,7 @@ use std::{
     thread, time,
 };
 
-pub fn execute_profile_command(_profile: &str, args: &ProfileArgs) {
+pub fn execute_profile_command(args: &ProfileArgs) {
     if let Some(parse_input) = &args.parse {
         do_parse_stack_traces(parse_input, args);
     } else {
@@ -38,14 +38,15 @@ fn do_parse_stack_traces(target_file: &PathBuf, args: &ProfileArgs) {
     let in_file = File::open(target_file).expect("Failed to open input file");
     let profile: Profile =
         serde_json::from_reader(in_file).expect("Failed to parse the input JSON file");
-    let out_file = File::create(out_args.output_path(Some(target_file)))
-        .expect("Failed to create output file");
 
     let out_format = out_args.format();
     if matches!(out_format, ProfileFormat::Json) {
         println!("Warning: parsing JSON profile to the same format.");
         return;
     }
+
+    let out_file = File::create(out_args.output_path(Some(target_file)))
+        .expect("Failed to create output file");
     profile.serialize_to(out_format, out_args.cpu_mask, out_file);
 }
 

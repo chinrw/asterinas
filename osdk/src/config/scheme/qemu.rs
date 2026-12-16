@@ -2,13 +2,17 @@
 
 //! A module about QEMU settings and arguments.
 
-use std::{path::PathBuf, process};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+    process,
+};
 
 use crate::{
     arch::{Arch, get_default_arch},
-    config::unix_args::{apply_kv_array, get_key, split_to_kv_array},
+    cli::QemuArgs,
     error::Errno,
-    error_msg,
+    error_msg, util,
 };
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -32,7 +36,7 @@ pub struct QemuScheme {
     pub bootdev_append_options: Option<String>,
     /// The path of qemu
     pub path: Option<PathBuf>,
-    /// Whether to run QEMU as daemon and connect to it in monitor mode.
+    /// Whether OSDK should use the QEMU monitor to handle guest shutdown.
     pub with_monitor: Option<bool>,
     /// The QEMU output log used for panic translation and coverage collection.
     /// Relative paths are resolved from the OSDK working directory.
@@ -41,7 +45,7 @@ pub struct QemuScheme {
     pub with_daemons: Option<Vec<DaemonScheme>>,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Qemu {
     pub args: String,
     /// This finalized config has a unorthodox `Option` because
@@ -50,7 +54,7 @@ pub struct Qemu {
     /// [`crate::bundle::Bundle::run`].
     pub bootdev_append_options: Option<String>,
     pub path: PathBuf,
-    /// Whether to run QEMU as daemon and connect to it in monitor mode.
+    /// Whether OSDK should use the QEMU monitor to handle guest shutdown.
     pub with_monitor: bool,
     /// The QEMU output log used for panic translation and coverage collection.
     pub log_file: Option<PathBuf>,
@@ -61,50 +65,47 @@ pub struct Qemu {
 
 impl Default for Qemu {
     fn default() -> Self {
-        Qemu {
-            args: String::new(),
-            bootdev_append_options: None,
-            path: PathBuf::from(get_default_arch().system_qemu()),
-            with_monitor: false,
-            log_file: None,
-            with_daemons: Vec::new(),
-        }
-    }
-}
-
-// Implements `PartialEq` for `Qemu`, comparing `args` while ignoring numeric characters
-// (random ports), and comparing the remaining settings normally.
-impl PartialEq for Qemu {
-    fn eq(&self, other: &Self) -> bool {
-        fn strip_numbers(input: &str) -> String {
-            input.chars().filter(|c| !c.is_numeric()).collect()
-        }
-
-        strip_numbers(&self.args) == strip_numbers(&other.args)
-            && self.bootdev_append_options == other.bootdev_append_options
-            && self.path == other.path
-            && self.with_monitor == other.with_monitor
-            && self.log_file == other.log_file
-            && self.with_daemons == other.with_daemons
+        QemuScheme::default().finalize(get_default_arch)
     }
 }
 
 impl Qemu {
-    pub fn apply_qemu_args(&mut self, args: &Vec<String>) {
-        let mut joined = split_to_kv_array(&self.args);
-
-        // Check the soundness of qemu arguments
-        for arg in joined.iter() {
-            check_qemu_arg(arg);
-        }
-
-        apply_kv_array(&mut joined, args, " ", MULTI_VALUE_KEYS);
-
-        self.args = joined.join(" ");
+    pub(crate) fn argv(&self) -> Vec<String> {
+        split_args(&self.args)
     }
 }
 
 impl QemuScheme {
+    pub(crate) fn apply_args(&mut self, args: &QemuArgs, work_dir: &Path) {
+        let resolve_fn = |path: &Path| {
+            path.canonicalize().unwrap_or_else(|err| {
+                error_msg!("cannot resolve {}: {err}", path.display());
+                process::exit(Errno::GetMetadata as _);
+            })
+        };
+        self.path = match &args.exe {
+            Some(path) => Some(resolve_fn(path)),
+            None => self
+                .path
+                .take()
+                .map(|path| resolve_fn(&work_dir.join(path))),
+        };
+        if !args.daemons.is_empty() {
+            self.with_daemons = Some(parse_daemons(&args.daemons));
+        }
+        if let Some(daemons) = &mut self.with_daemons {
+            for daemon in daemons {
+                daemon.path = resolve_fn(&work_dir.join(&daemon.path));
+            }
+        }
+        let manifest_args = self
+            .args
+            .as_deref()
+            .map(|args| eval_args(work_dir, args))
+            .unwrap_or_default();
+        self.args = Some(merge_args(&manifest_args, &args.args));
+    }
+
     pub fn inherit(&mut self, from: &Self) {
         if self.args.is_none() {
             self.args.clone_from(&from.args);
@@ -123,11 +124,13 @@ impl QemuScheme {
         }
     }
 
-    pub fn finalize(self, arch: Arch) -> Qemu {
+    pub fn finalize(self, default_arch_fn: impl FnOnce() -> Arch) -> Qemu {
         Qemu {
             args: self.args.unwrap_or_default(),
             bootdev_append_options: self.bootdev_append_options,
-            path: self.path.unwrap_or(PathBuf::from(arch.system_qemu())),
+            path: self
+                .path
+                .unwrap_or_else(|| default_arch_fn().system_qemu().into()),
             with_monitor: self.with_monitor.unwrap_or(false),
             log_file: self.log_file,
             with_daemons: self.with_daemons.unwrap_or_default(),
@@ -142,40 +145,248 @@ pub(crate) struct DaemonScheme {
     pub(crate) args: Vec<String>,
 }
 
-// Below are checked keys in qemu arguments. The key list is non-exhaustive.
-
-/// Keys with multiple values
-const MULTI_VALUE_KEYS: &[&str] = &[
-    "-device", "-chardev", "-object", "-netdev", "-drive", "-cdrom",
+// A fixed drive slot accepts one disk. In contrast, repeated `-drive`
+// options describe separate disks and must stay in order.
+const OVERRIDABLE: &[&str] = &[
+    "-cpu", "-machine", "-m", "-smp", "-serial", "-monitor", "-display", "-name", "-bios",
+    "-accel", "-hda", "-hdb", "-hdc", "-hdd", "-fda", "-fdb",
 ];
-/// Keys with only single value
-const SINGLE_VALUE_KEYS: &[&str] = &["-cpu", "-machine", "-m", "-serial", "-monitor", "-display"];
-/// Keys with no value
-const NO_VALUE_KEYS: &[&str] = &["--no-reboot", "-nographic", "-enable-kvm"];
-/// Keys are not allowed to set in configuration files and command line
-const NOT_ALLOWED_TO_SET_KEYS: &[&str] = &["-kernel", "-append", "-initrd"];
 
-fn check_qemu_arg(arg: &str) {
-    let key = if let Some(key) = get_key(arg, " ") {
-        key
-    } else {
-        arg.to_string()
-    };
+// Keep these operands with their options without overriding earlier entries.
+// For example, `-cdrom -m` names a file rather than setting the VM's memory.
+const APPENDED_WITH_VALUE: &[&str] = &[
+    "-L",
+    "-trace",
+    "-readconfig",
+    "-object",
+    "-pidfile",
+    "-D",
+    "-drive",
+    "-device",
+    "-chardev",
+    "-netdev",
+    "-cdrom",
+];
 
-    if NOT_ALLOWED_TO_SET_KEYS.contains(&key.as_str()) {
-        error_msg!("`{}` is not allowed to set", arg);
-        process::exit(Errno::ParseMetadata as _);
+fn merge_args(manifest: &str, groups: &[String]) -> String {
+    let mut options = parse_options(manifest);
+    // Older manifests escaped the JSON delimiters in `-object '{ \"id\": ... }'`.
+    // Decode only that extra layer, never quotes in Bash commands or valid JSON.
+    for opt in &mut options {
+        if opt.name() == "-object"
+            && let Some(value) = &mut opt.value
+            && let Some(fields) = value.strip_prefix('{')
+            && fields.trim_start().starts_with("\\\"")
+        {
+            *value = value.replace("\\\"", "\"");
+        }
+    }
+    let overrides: HashSet<_> = OVERRIDABLE
+        .iter()
+        .copied()
+        .filter(|key| options.iter().filter(|opt| opt.name() == *key).count() <= 1)
+        .collect();
+
+    for group in groups {
+        let extra = parse_options(group);
+        // A single group can supply both serial ports. Do not remove one
+        // while applying its sibling.
+        options.retain(|opt| {
+            !overrides.contains(opt.name()) || !extra.iter().any(|new| new.name() == opt.name())
+        });
+        options.extend(extra);
     }
 
-    if NO_VALUE_KEYS.contains(&key.as_str()) && key.as_str() != arg {
-        error_msg!("`{}` cannot have value", arg);
+    for option in &options {
+        option.check();
+    }
+    // Keep the existing bundle format and quote each argument exactly once.
+    let words = options
+        .iter()
+        .flat_map(|opt| std::iter::once(opt.key.as_str()).chain(opt.value.as_deref()));
+    shlex::try_join(words).unwrap_or_else(|err| {
+        error_msg!("invalid QEMU arguments: {err}");
         process::exit(Errno::ParseMetadata as _);
+    })
+}
+
+struct QemuArg {
+    key: String,
+    value: Option<String>,
+}
+
+impl QemuArg {
+    fn name(&self) -> &str {
+        // QEMU accepts both single and double dashes. Preserve the original
+        // spelling in argv, including any unrecognized option.
+        let key = if self.key.starts_with("--") {
+            &self.key[1..]
+        } else {
+            &self.key
+        };
+        match key {
+            "-M" => "-machine",
+            key => key,
+        }
     }
 
-    if (SINGLE_VALUE_KEYS.contains(&key.as_str()) || MULTI_VALUE_KEYS.contains(&key.as_str()))
-        && key.as_str() == arg
-    {
-        error_msg!("`{}` should have value", arg);
+    fn check(&self) {
+        let name = self.name().split('=').next().unwrap();
+        if matches!(name, "-kernel" | "-initrd" | "-append") {
+            error_msg!(
+                "QEMU option `{}` conflicts with the kernel arguments",
+                self.key
+            );
+            process::exit(Errno::ParseMetadata as _);
+        }
+        if name == "-machine"
+            && let Some(machine) = &self.value
+        {
+            // A doubled comma belongs to the value of the preceding property.
+            for property in machine.replace(",,", " ").split(',') {
+                if let Some(("kernel" | "append" | "initrd", _)) = property.split_once('=') {
+                    error_msg!("conflicting machine property `{property}`");
+                    process::exit(Errno::ParseMetadata as _);
+                }
+            }
+        }
+    }
+}
+
+fn split_args(args: &str) -> Vec<String> {
+    shlex::split(args).unwrap_or_else(|| {
+        error_msg!("failed to parse QEMU arguments: {args:?}");
         process::exit(Errno::ParseMetadata as _);
+    })
+}
+
+fn parse_options(args: &str) -> Vec<QemuArg> {
+    let mut words = split_args(args).into_iter();
+    let mut options = Vec::new();
+    while let Some(key) = words.next() {
+        let mut option = QemuArg { key, value: None };
+        let name = option.name();
+        if OVERRIDABLE.contains(&name) || APPENDED_WITH_VALUE.contains(&name) {
+            option.value = Some(words.next().unwrap_or_else(|| {
+                error_msg!("missing value for QEMU option `{}`", option.key);
+                process::exit(Errno::ParseMetadata as _);
+            }));
+        }
+        options.push(option);
+    }
+    options
+}
+
+fn parse_daemons(commands: &[String]) -> Vec<DaemonScheme> {
+    commands
+        .iter()
+        .map(|command| {
+            let mut parts = shlex::split(command).unwrap_or_else(|| {
+                error_msg!("failed to parse QEMU daemon command `{command}`");
+                process::exit(Errno::ParseMetadata as _);
+            });
+            if parts.is_empty() {
+                error_msg!("QEMU daemon command cannot be empty");
+                process::exit(Errno::ParseMetadata as _);
+            }
+            DaemonScheme {
+                path: PathBuf::from(parts.remove(0)),
+                args: parts,
+            }
+        })
+        .collect()
+}
+
+fn eval_args(work_dir: &Path, template: &str) -> String {
+    let needs_expansion =
+        template.contains(['$', '`']) || template.contains("\\\n") || template.contains(r"\\");
+    if !needs_expansion {
+        return template.to_owned();
+    }
+
+    // A here-document lets Bash expand the template without consuming the
+    // grouping quotes needed by shlex. Save the expansion status before
+    // printing the result, otherwise a failed argument generator looks successful.
+    let mut end = String::from("OSDK_QEMU_ARGS");
+    while template.contains(&end) {
+        end.push('_');
+    }
+    // Separate the template from the heredoc newline. Otherwise Bash would
+    // turn a trailing backslash into a line continuation before shlex sees it.
+    let script = format!(
+        r#"{{ rc=$?; mapfile lines; printf '%s' "${{lines[@]}}"; exit "$rc"; }} <<{end}
+{template}.
+{end}"#
+    );
+    let output = util::new_command_checked_exists("bash")
+        .current_dir(work_dir)
+        .args(["-c", &script])
+        .stderr(process::Stdio::inherit())
+        .output()
+        .unwrap_or_else(|err| {
+            error_msg!("cannot evaluate QEMU arguments: {err}");
+            process::exit(Errno::ExecuteCommand as _);
+        });
+    if !output.status.success() {
+        error_msg!("failed to evaluate QEMU arguments: {}", output.status);
+        process::exit(Errno::ParseMetadata as _);
+    }
+    let expanded = String::from_utf8(output.stdout).unwrap_or_else(|err| {
+        error_msg!("invalid UTF-8 in QEMU arguments: {err}");
+        process::exit(Errno::ParseMetadata as _);
+    });
+    expanded.strip_suffix(".\n").unwrap_or(&expanded).to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn recognize_aliases_without_rewriting_argv() {
+        let options = super::parse_options("--no-reboot ---daemonize -display none");
+        assert_eq!(options[0].name(), "-no-reboot");
+        assert_eq!(options[0].key, "--no-reboot");
+        assert_eq!(options[1].key, "---daemonize");
+    }
+
+    #[test]
+    fn fixed_disk_slots_replace_instead_of_appending() {
+        for slot in ["-hda", "-hdb", "-hdc", "-hdd", "-fda", "-fdb"] {
+            let args = super::merge_args(
+                &format!("{slot} old.img -drive file=one.img"),
+                &[format!("{slot} -m -drive file=two.img")],
+            );
+            assert_eq!(
+                super::split_args(&args),
+                [
+                    "-drive",
+                    "file=one.img",
+                    slot,
+                    "-m",
+                    "-drive",
+                    "file=two.img"
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn bundle_preserves_quoted_values_and_option_order() {
+        let object = r#"{ "qom-type": "tdx-guest", "id": "tdx0", "sept-ve-disable": true, "quote-generation-socket": { "type": "vsock", "cid": "1", "port": "4050" } }"#;
+        let args = super::merge_args(
+            &format!("-enable-kvm -object '{object}'"),
+            &["-drive if=none,id=disk -set drive.disk.readonly=on".into()],
+        );
+        assert_eq!(
+            super::split_args(&args),
+            [
+                "-enable-kvm",
+                "-object",
+                object,
+                "-drive",
+                "if=none,id=disk",
+                "-set",
+                "drive.disk.readonly=on",
+            ]
+        );
     }
 }

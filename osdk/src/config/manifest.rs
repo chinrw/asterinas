@@ -1,18 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use std::{
-    collections::HashMap,
-    fmt, fs,
-    path::{Path, PathBuf},
-    process,
-};
+use std::{collections::HashMap, fmt, fs, io, path::Path, process};
 
 use clap::ValueEnum;
 use serde::{Deserialize, Deserializer, Serialize, de};
 
 use super::scheme::Scheme;
 
-use crate::{error::Errno, error_msg, util::get_cargo_metadata};
+use crate::{error::Errno, error_msg, util};
 
 #[expect(dead_code)]
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -41,49 +36,52 @@ pub struct TomlManifest {
 
 impl TomlManifest {
     pub fn load() -> Self {
-        let workspace_root = {
-            let cargo_metadata = get_cargo_metadata(None::<&str>, None::<&[&str]>).unwrap();
-            PathBuf::from(
-                cargo_metadata
-                    .get("workspace_root")
-                    .unwrap()
-                    .as_str()
-                    .unwrap(),
-            )
-        };
-
-        // Search for OSDK.toml in the current directory first.
-        let current_manifest_path = PathBuf::from("OSDK.toml").canonicalize();
-        let current_manifest = match &current_manifest_path {
-            Ok(path) => deserialize_toml_manifest(path),
-            Err(_) => {
-                // If not found, search in the workspace root.
-                if let Ok(workspace_manifest_path) = workspace_root.join("OSDK.toml").canonicalize()
-                {
-                    deserialize_toml_manifest(workspace_manifest_path)
-                } else {
-                    None
-                }
-            }
-        };
-
-        let Some(mut current_manifest) = current_manifest else {
-            error_msg!("Cannot find `OSDK.toml` in the current directory or the workspace root");
+        // Project commands need Cargo even with a local manifest. Resolve the
+        // workspace before running any of its argument generators.
+        let Some(metadata) = util::get_cargo_metadata(None::<&str>, None::<&[&str]>) else {
+            error_msg!("cannot get Cargo metadata for the current project");
             process::exit(Errno::GetMetadata as _);
         };
+        Self::load_local().unwrap_or_else(|| {
+            let root = Path::new(metadata["workspace_root"].as_str().unwrap());
+            Self::from_file(&root.join("OSDK.toml"))
+        })
+    }
 
-        // Running and testing configs should inherit from the global configs.
-        current_manifest
-            .default_scheme
-            .run_and_test_inherit_from_global();
-
-        // All the schemes should inherit from the default scheme.
-        for scheme in current_manifest.map.values_mut() {
-            scheme.run_and_test_inherit_from_global();
-            scheme.inherit(&current_manifest.default_scheme);
+    fn load_local() -> Option<Self> {
+        let file = Path::new("OSDK.toml");
+        // A dangling symlink or an inaccessible entry is not a missing manifest.
+        if file
+            .symlink_metadata()
+            .is_err_and(|err| err.kind() == io::ErrorKind::NotFound)
+        {
+            return None;
         }
+        Some(Self::from_file(file))
+    }
 
-        current_manifest
+    fn from_file(file: &Path) -> Self {
+        let path = util::resolve_regular_file(file);
+        let contents = fs::read_to_string(&path).unwrap_or_else(|err| {
+            error_msg!("cannot read {}: {err}", path.display());
+            process::exit(Errno::GetMetadata as _);
+        });
+        let mut manifest: Self = toml::from_str(&contents).unwrap_or_else(|err| {
+            error_msg!("cannot parse {}: {err}", path.display());
+            process::exit(Errno::ParseMetadata as _);
+        });
+
+        manifest.default_scheme.work_dir = Some(path.parent().unwrap().to_owned());
+        manifest.apply_inheritance();
+        manifest
+    }
+
+    pub(super) fn apply_inheritance(&mut self) {
+        self.default_scheme.run_and_test_inherit_from_global();
+        for scheme in self.map.values_mut() {
+            scheme.run_and_test_inherit_from_global();
+            scheme.inherit(&self.default_scheme);
+        }
     }
 
     /// Get the scheme given the scheme from the command line arguments.
@@ -103,44 +101,6 @@ impl TomlManifest {
             &self.default_scheme
         }
     }
-}
-
-fn deserialize_toml_manifest(path: impl AsRef<Path>) -> Option<TomlManifest> {
-    if !path.as_ref().exists() || !path.as_ref().is_file() {
-        return None;
-    }
-    // Read the file content
-    let contents = fs::read_to_string(&path).unwrap_or_else(|err| {
-        error_msg!(
-            "Cannot read file {}, {}",
-            path.as_ref().to_string_lossy(),
-            err,
-        );
-        process::exit(Errno::GetMetadata as _);
-    });
-    // Parse the TOML content
-    let mut manifest: TomlManifest = toml::from_str(&contents).unwrap_or_else(|err| {
-        let span = err.span().unwrap();
-        let wider_span =
-            (span.start as isize - 20).max(0) as usize..(span.end + 20).min(contents.len());
-        error_msg!(
-            "Cannot parse TOML file, {}. {}:{:?}:\n {}",
-            err.message(),
-            path.as_ref().to_string_lossy(),
-            span,
-            &contents[wider_span],
-        );
-        process::exit(Errno::ParseMetadata as _);
-    });
-
-    // Preprocess the parsed manifest
-    let cwd = path.as_ref().parent().unwrap();
-    manifest.default_scheme.work_dir = Some(cwd.to_path_buf());
-    for scheme in manifest.map.values_mut() {
-        scheme.work_dir = Some(cwd.to_path_buf());
-    }
-
-    Some(manifest)
 }
 
 impl<'de> Deserialize<'de> for TomlManifest {
