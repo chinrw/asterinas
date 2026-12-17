@@ -82,7 +82,12 @@ impl<'a> DaemonSupervisor<'a> {
     }
 
     /// Waits for QEMU while observing managed daemons and termination signals.
-    pub(crate) fn wait_for_qemu(&mut self, qemu: &mut Child) -> Result<ExitStatus, Errno> {
+    /// Poll any active monitor while the child is running.
+    pub(crate) fn wait_for_qemu(
+        &mut self,
+        qemu: &mut Child,
+        mut poll_fn: impl FnMut() -> Result<(), Errno>,
+    ) -> Result<ExitStatus, Errno> {
         loop {
             if self.signal.received_signal().is_some() {
                 self.stop_qemu_and_daemons(qemu);
@@ -107,7 +112,7 @@ impl<'a> DaemonSupervisor<'a> {
                 return Ok(status);
             }
 
-            if let Err(errno) = self.reap_exited_daemons() {
+            if let Err(errno) = self.reap_exited_daemons().and_then(|()| poll_fn()) {
                 self.stop_qemu_and_daemons(qemu);
                 return Err(errno);
             }

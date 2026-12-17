@@ -15,7 +15,7 @@ OSDK (short for Operating System Development Kit) is designed to simplify the de
 
 Currently, `cargo-osdk` only supports x86_64 ubuntu system.
 
-To run a kernel with QEMU, `cargo-osdk` requires the following tools to be installed:
+To build and run an OSDK project with QEMU, install the following tools:
 - Rust >= 1.75.0
 - cargo-binutils
 - gcc
@@ -23,6 +23,10 @@ To run a kernel with QEMU, `cargo-osdk` requires the following tools to be insta
 - grub-mkrescue
 - ovmf
 - xorriso
+
+If you already have a bootable kernel and the `cargo-osdk` binary,
+`cargo-osdk osdk run-prebuilt --kernel <PATH>` only needs QEMU
+and any tools used by your configuration, such as Bash for argument templates.
 
 About how to install Rust, you can refer to the [official site](https://www.rust-lang.org/tools/install).
 
@@ -76,6 +80,7 @@ Currently we support following commands:
 - **new**: Create a new kernel package or library package
 - **build**: Compile the project and its dependencies
 - **run**: Run the kernel with a VMM
+- **run-prebuilt**: Boot an existing kernel file directly with QEMU
 - **debug**: Debug a remote target via GDB
 - **test**: Execute kernel mode unit test by starting a VMM
 - **check**: Analyze the current package and report errors
