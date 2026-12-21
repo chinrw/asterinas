@@ -186,8 +186,7 @@ RUN cargo install --locked \
     cargo-udeps@0.1.61 \
     lychee@0.24.2 \
     mdbook-mermaid@0.17.0 \
-    mdbook@0.5.2 \
-    typos-cli@1.39.0
+    mdbook@0.5.2
 
 #= Build RustSBI ==============================================================
 
@@ -244,9 +243,10 @@ COPY tools/dev_env/nix /usr/local/share/aster-nix/tools/dev_env/nix
 COPY --chmod=755 tools/dev_env/install-aster-nix-pkg /usr/local/share/aster-nix/tools/dev_env/install-aster-nix-pkg
 RUN ln -s /usr/local/share/aster-nix/tools/dev_env/install-aster-nix-pkg /usr/local/bin/install-aster-nix-pkg
 
-# Install QEMU.
-RUN install-aster-nix-pkg --gc qemu /usr/local/qemu
-ENV PATH="/usr/local/qemu/bin:${PATH}"
+# Install the same QEMU and typos packages as the Nix development shell.
+RUN install-aster-nix-pkg typos /usr/local/typos \
+    && install-aster-nix-pkg --gc qemu /usr/local/qemu
+ENV PATH="/usr/local/qemu/bin:/usr/local/typos/bin:${PATH}"
 
 # Install RustSBI for RISC-V tests that need to propagate SBI shutdown failure.
 COPY --from=rustsbi /usr/local/share/rustsbi /usr/local/share/rustsbi

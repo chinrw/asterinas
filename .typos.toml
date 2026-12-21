@@ -4,6 +4,13 @@
 [default]
 extend-ignore-re = [ "sha256 = \"([a-zA-Z0-9]+)\";" ]
 
+# Keep the socket field, RISC-V cache management terms, and gVisor test name.
+[default.extend-identifiers]
+msg_controllen = "msg_controllen"
+CMO_MANAGEMENT_BLOCK_SIZE = "CMO_MANAGEMENT_BLOCK_SIZE"
+cmo_management_block_size = "cmo_management_block_size"
+TruncateNonWriteable = "TruncateNonWriteable"
+
 # Words listed below are marked as valid, not mistakes.
 [default.extend-words]
 rela = "rela"
