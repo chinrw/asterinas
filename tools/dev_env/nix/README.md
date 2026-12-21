@@ -73,10 +73,8 @@ fails if [`distro/nixpkgs.nix`](../../../distro/nixpkgs.nix) resolves to a diffe
 Make-based builds read `flake.lock` directly,
 so update the lock itself to test a nixpkgs change across all entry points.
 
-The `typos` version is pinned to the one in the OSDK Dockerfile
-through a separate nixpkgs input, because that Dockerfile checks the spelling with a fixed release.
-The other tools that the Dockerfile installs with `cargo install`
-come from the main nixpkgs input and may be older or newer than the Docker versions.
+The development shell and the OSDK Docker image use the same `typos` package from nixpkgs.
+The shell also takes its other Cargo tools from nixpkgs, so their versions may differ from Docker's.
 The shell omits klint, because no build or check target invokes it.
 
 ## Docker builds
