@@ -177,28 +177,6 @@ RUN curl https://sh.rustup.rs -sSf | \
         loongarch64-unknown-none-softfloat \
         aarch64-unknown-none-softfloat
 
-#= Build RustSBI ==============================================================
-
-FROM osdk-base AS rustsbi
-
-# RustSBI Prototyper provides bootable firmware that implements SBI services.
-# Its dynamic mode receives the next-stage kernel entry point from QEMU at boot,
-# so the same firmware can boot different test kernels without being rebuilt.
-WORKDIR /root
-# Pin the latest upstream commit as of 2026-11-17.
-RUN git clone https://github.com/rustsbi/rustsbi.git \
-    && git -C rustsbi checkout ee559644418b29cd3be5e55c9dda4af9f87a1cae
-WORKDIR /root/rustsbi
-# Use llvm-objcopy from RustSBI's toolchain before the final image installs cargo-binutils.
-RUN PATH="$PATH:$(rustc --print target-libdir)/../bin" cargo prototyper build \
-    && install -D -m 644 \
-        target/riscv64gc-unknown-none-elf/release/rustsbi-prototyper-dynamic.bin \
-        /usr/local/share/rustsbi/rustsbi-prototyper-dynamic.bin
-
-#= The final stages to produce the OSDK development image ====================
-
-FROM osdk-base AS osdk-final
-
 # Install klint. Pin the Klint commit compatible with the Asterinas toolchain.
 RUN cargo install klint --git https://github.com/Rust-for-Linux/klint --rev 3b092315
 
@@ -233,13 +211,16 @@ COPY tools/dev_env/nix /usr/local/share/aster-nix/tools/dev_env/nix
 COPY --chmod=755 tools/dev_env/install-aster-nix-pkg /usr/local/share/aster-nix/tools/dev_env/install-aster-nix-pkg
 RUN ln -s /usr/local/share/aster-nix/tools/dev_env/install-aster-nix-pkg /usr/local/bin/install-aster-nix-pkg
 
-# Share the development tools and QEMU with the Nix development shell.
+# Share development tools, QEMU and RustSBI with the Nix development shell.
 RUN install-aster-nix-pkg dev-tools /usr/local/dev-tools \
-    && install-aster-nix-pkg --gc qemu /usr/local/qemu
+    && install-aster-nix-pkg rustsbi /usr/local/rustsbi \
+    && install-aster-nix-pkg --gc qemu /usr/local/qemu \
+    && ln -s /usr/local/rustsbi/share/rustsbi /usr/local/share/rustsbi
 ENV PATH="/usr/local/qemu/bin:/usr/local/dev-tools/bin:${PATH}"
 
-# Install RustSBI for RISC-V tests that need to propagate SBI shutdown failure.
-COPY --from=rustsbi /usr/local/share/rustsbi /usr/local/share/rustsbi
+#= The final stages to produce the OSDK development image ====================
+
+FROM osdk-base AS osdk-final
 
 # Install OVMF built from the previous stages
 COPY --from=ovmf /root/edk2/Build/OvmfX64/RELEASE_GCC5/FV/ /root/ovmf/release

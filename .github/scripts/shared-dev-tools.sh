@@ -3,6 +3,7 @@ set -euo pipefail
 bundle=$1
 work=$(mktemp -d)
 echo "host=$(uname -m) bundle=$bundle"
+sha256sum "$RUSTSBI_DIR/rustsbi-prototyper-dynamic.bin"
 for name in cargo-objcopy rust-objcopy cargo-udeps cargo-expand mdbook mdbook-mermaid lychee typos; do
     actual=$(command -v "$name")
     echo "$name: $actual -> $(realpath "$actual")"

@@ -7,6 +7,7 @@
   makeRustPlatform,
   symlinkJoin,
   llvmPackages,
+  writeShellScript,
 }:
 
 let
@@ -47,6 +48,17 @@ rustPlatform.buildRustPackage rec {
   nativeBuildInputs = [ llvmPackages.bintools ];
   # rust-lld is invoked directly and cannot accept cargo-auditable's -Wl flags.
   auditable = false;
+
+  # Trim the source paths embedded by build-std so Nix doesn't retain
+  # the host Rust toolchain as a runtime dependency of the firmware.
+  CARGO_UNSTABLE_TRIM_PATHS = "true";
+  CARGO_PROFILE_RELEASE_TRIM_PATHS = "object";
+
+  # Cargo leaves vendored crates outside the workspace untrimmed. In
+  # Docker, Nix can build them under a different temporary path each time.
+  RUSTC_WRAPPER = writeShellScript "rustsbi-rustc" ''
+    exec "$@" --remap-path-prefix="$NIX_BUILD_TOP"=/build
+  '';
 
   buildPhase = ''
     runHook preBuild
