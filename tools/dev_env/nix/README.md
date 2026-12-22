@@ -7,13 +7,13 @@ If you only want to use the shell, read
 ## File organization
 
 - The root [`flake.nix`](../../../flake.nix) declares the inputs
-  and exports the development shells, boot-stack packages, and vDSO files
+  and exports the development shells, development tools, boot-stack packages, and vDSO files
   for `x86_64-linux` and `aarch64-linux`.
 - [`overlay.nix`](overlay.nix) assembles the Rust toolchain, the vDSO source,
   and the project-specific packages into a nixpkgs overlay.
 - [`devshell.nix`](devshell.nix) selects the host tools
   and sets the environment variables of the shell.
-- [`packages/`](packages/) contains the definitions of QEMU, GRUB, OVMF, and RustSBI.
+- [`packages/`](packages/) defines the shared development tools, QEMU, GRUB, OVMF, and RustSBI.
 - The test suites are packaged under [`test/initramfs/nix`](../../../test/initramfs/nix), not here.
   The shell only provides the `nix` command that the existing Make targets use to build them.
 
@@ -73,10 +73,10 @@ fails if [`distro/nixpkgs.nix`](../../../distro/nixpkgs.nix) resolves to a diffe
 Make-based builds read `flake.lock` directly,
 so update the lock itself to test a nixpkgs change across all entry points.
 
-The `typos` version is pinned to the one in the OSDK Dockerfile
-through a separate nixpkgs input, because that Dockerfile checks the spelling with a fixed release.
-The other tools that the Dockerfile installs with `cargo install`
-come from the main nixpkgs input and may be older or newer than the Docker versions.
+The development shell and OSDK image both use [`dev-tools`](packages/dev-tools.nix).
+Add or remove a tool there and run `nix build .#dev-tools` to check the result.
+The tools follow the main nixpkgs input except for `typos`,
+which uses `nixpkgs-typos` to stay at 1.39.0.
 The shell omits klint, because no build or check target invokes it.
 
 ## Docker builds
