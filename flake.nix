@@ -55,14 +55,25 @@
 
       devShells = forAllSystems (pkgs: {
         default = pkgs.callPackage ./tools/dev_env/nix/devshell.nix {
-          dev-tools = self.packages.${pkgs.stdenv.hostPlatform.system}.dev-tools;
+          inherit (self.packages.${pkgs.stdenv.hostPlatform.system}) dev-tools;
         };
       });
 
       packages = forAllSystems (pkgs: {
-        dev-tools = pkgs.callPackage ./tools/dev_env/nix/packages/dev-tools.nix {
-          typos = nixpkgs-typos.legacyPackages.${pkgs.stdenv.hostPlatform.system}.typos;
+        dev-tools = pkgs.buildEnv {
+          name = "asterinas-dev-tools";
+          paths = [
+            pkgs.cargo-binutils
+            pkgs.cargo-expand
+            pkgs.cargo-udeps
+            pkgs.lychee
+            pkgs.mdbook
+            pkgs.mdbook-mermaid
+            nixpkgs-typos.legacyPackages.${pkgs.stdenv.hostPlatform.system}.typos
+          ];
+          pathsToLink = [ "/bin" ];
         };
+
         qemu = pkgs.asterinas-qemu;
         grub = pkgs.asterinas-grub;
         ovmf = pkgs.asterinas-ovmf;

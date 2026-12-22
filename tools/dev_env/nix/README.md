@@ -13,7 +13,7 @@ If you only want to use the shell, read
   and the project-specific packages into a nixpkgs overlay.
 - [`devshell.nix`](devshell.nix) selects the host tools
   and sets the environment variables of the shell.
-- [`packages/`](packages/) defines the shared development tools, QEMU, GRUB, OVMF, and RustSBI.
+- [`packages/`](packages/) contains the definitions of QEMU, GRUB, OVMF, and RustSBI.
 - The test suites are packaged under [`test/initramfs/nix`](../../../test/initramfs/nix), not here.
   The shell only provides the `nix` command that the existing Make targets use to build them.
 
@@ -73,8 +73,8 @@ fails if [`distro/nixpkgs.nix`](../../../distro/nixpkgs.nix) resolves to a diffe
 Make-based builds read `flake.lock` directly,
 so update the lock itself to test a nixpkgs change across all entry points.
 
-The development shell and OSDK image both use [`dev-tools`](packages/dev-tools.nix).
-Add or remove a tool there and run `nix build .#dev-tools` to check the result.
+The development shell and OSDK image share the `dev-tools` package in [`flake.nix`](../../../flake.nix).
+Edit its `paths` list and run `nix build .#dev-tools` to check the result.
 The tools follow the main nixpkgs input except for `typos`,
 which uses `nixpkgs-typos` to stay at 1.39.0.
 The shell omits klint, because no build or check target invokes it.
@@ -87,7 +87,7 @@ copies the flake files into `/usr/local/share/aster-nix`,
 and links [`install-aster-nix-pkg`](../install-aster-nix-pkg) into `/usr/local/bin`.
 Downstream Dockerfiles and container shells can run
 `install-aster-nix-pkg [--gc] <package> <dest>`
-to install any package defined under `tools/dev_env/nix` (such as `qemu` and `vdso`).
+to install a flake package such as `dev-tools`, `qemu`, or `vdso`.
 The script pins each output under `/nix/var/nix/gcroots/` and links `<dest>` to it.
 
 Preserve those named roots when changing cleanup steps in the
