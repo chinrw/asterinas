@@ -189,7 +189,8 @@ WORKDIR /root
 RUN git clone https://github.com/rustsbi/rustsbi.git \
     && git -C rustsbi checkout ee559644418b29cd3be5e55c9dda4af9f87a1cae
 WORKDIR /root/rustsbi
-RUN cargo prototyper build \
+# Use llvm-objcopy from RustSBI's toolchain before the final image installs cargo-binutils.
+RUN PATH="$PATH:$(rustc --print target-libdir)/../bin" cargo prototyper build \
     && install -D -m 644 \
         target/riscv64gc-unknown-none-elf/release/rustsbi-prototyper-dynamic.bin \
         /usr/local/share/rustsbi/rustsbi-prototyper-dynamic.bin
