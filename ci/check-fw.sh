@@ -12,23 +12,12 @@ for phase in installed collected; do
         tail -2 /tmp/gc.log
     fi
     test -s "$fw"
-    echo "$phase: $(realpath "$fw")"
-    sha256sum "$fw"
     if [[ $1 != before ]]; then
         pkg=$(realpath /nix/var/nix/gcroots/rustsbi)
         test "$(realpath "$dir")" = "$pkg/share/rustsbi"
         test -z "$(nix-store -q --references "$pkg")"
         nix path-info --offline -S "$pkg"
         test -z "$(find /nix/store -maxdepth 1 -type d -name '*-rust-minimal-*' -print -quit)"
-        cmp "$fw" /test/devshell.bin
     fi
-    for cpu in 1 4; do
-        for format in elf bin; do
-            qlog=/tmp/console.log
-            timeout 30 qemu-system-riscv64 -machine virt -accel tcg -smp "$cpu" -m 256M -nographic \
-                -bios "$fw" -kernel "/test/console.$format" >"$qlog" 2>&1 || { cat "$qlog"; exit 1; }
-            grep -q NIX_SBI_HANDOFF_OK "$qlog" || { cat "$qlog"; exit 1; }
-            echo "PASS $phase smp=$cpu $format handoff and shutdown"
-        done
-    done
+    bash /test/boot-fw.sh "$fw" "$1-$phase"
 done

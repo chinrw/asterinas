@@ -46,10 +46,8 @@ done
 docker builder prune --all --force
 df -h /
 nix develop --accept-flake-config --no-update-lock-file -c bash -ec '
-    echo "$RUSTSBI_DIR"
-    cp "$RUSTSBI_DIR/rustsbi-prototyper-dynamic.bin" "$1"
-' bash "$input/devshell.bin"
-sha256sum "$input/devshell.bin"
+    bash "$1/boot-fw.sh" "$RUSTSBI_DIR/rustsbi-prototyper-dynamic.bin" devshell
+' bash "$input"
 RUSTSBI_DIR=/tmp/custom nix develop --accept-flake-config --no-update-lock-file \
     -c bash -ec 'test "$RUSTSBI_DIR" = /tmp/custom'
 for variant in before after; do
