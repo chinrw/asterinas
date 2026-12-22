@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: MPL-2.0
+name: Verify OSDK RustSBI images
+on:
+  push:
+    branches: [ci/osdk-rustsbi]
+
+permissions:
+  contents: read
+
+jobs:
+  images:
+    if: github.repository == 'chinrw/asterinas'
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    env:
+      BASE: 2e67b19b64092fadfb742a256e5789d24d49cb7b
+      CANDIDATE: 6db943ce6077c5ae1e1e96ef9d16e0613c7e7dc8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: ci
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          path: product
+          ref: ${{ env.CANDIDATE }}
+          fetch-depth: 4
+          persist-credentials: false
+      - name: Prepare native Docker runner
+        run: |
+          # Free space for two full Docker builds on this ephemeral GitHub runner.
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          df -h /
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang lld llvm
+      - uses: cachix/install-nix-action@v31
+      - name: Compare images, Nix shell and RISC-V firmware offline after GC
+        run: bash ci/validate.sh
