@@ -21,7 +21,7 @@ jobs:
       - name: Test the product commit without the fork-only harness
         run: |
           cp .github/scripts/shared-dev-tools.sh "$RUNNER_TEMP/smoke.sh"
-          git switch --detach HEAD^
+          git switch --detach HEAD^2
           git log -1 --oneline
           df -h /
       - uses: cachix/install-nix-action@v31
