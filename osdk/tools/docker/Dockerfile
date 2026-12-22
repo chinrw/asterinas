@@ -158,9 +158,7 @@ RUN apt update \
     grub-efi-amd64 \
     grub2-common \
     libsqlite3-dev      `# used by klint` \
-    libssl-dev          `# used by cargo-udeps` \
     mtools              `# used by grub-mkrescue` \
-    pkg-config          `# used by cargo-udeps` \
     xorriso \
     && apt clean \
     && rm -rf /var/lib/apt/lists/*
@@ -178,20 +176,6 @@ RUN curl https://sh.rustup.rs -sSf | \
         riscv64imac-unknown-none-elf \
         loongarch64-unknown-none-softfloat \
         aarch64-unknown-none-softfloat
-
-# Install cargo tools
-RUN cargo install --locked \
-    cargo-binutils \
-    cargo-expand@1.0.122 \
-    cargo-udeps@0.1.61 \
-    lychee@0.24.2 \
-    mdbook-mermaid@0.17.0 \
-    mdbook@0.5.2 \
-    typos-cli@1.39.0
-
-#= The final stages to produce the OSDK development image ====================
-
-FROM osdk-base AS osdk-final
 
 # Install klint. Pin the Klint commit compatible with the Asterinas toolchain.
 RUN cargo install klint --git https://github.com/Rust-for-Linux/klint --rev 3b092315
@@ -227,11 +211,16 @@ COPY tools/dev_env/nix /usr/local/share/aster-nix/tools/dev_env/nix
 COPY --chmod=755 tools/dev_env/install-aster-nix-pkg /usr/local/share/aster-nix/tools/dev_env/install-aster-nix-pkg
 RUN ln -s /usr/local/share/aster-nix/tools/dev_env/install-aster-nix-pkg /usr/local/bin/install-aster-nix-pkg
 
-# Share QEMU and RustSBI with the Nix development shell.
-RUN install-aster-nix-pkg rustsbi /usr/local/rustsbi \
+# Share development tools, QEMU and RustSBI with the Nix development shell.
+RUN install-aster-nix-pkg dev-tools /usr/local/dev-tools \
+    && install-aster-nix-pkg rustsbi /usr/local/rustsbi \
     && install-aster-nix-pkg --gc qemu /usr/local/qemu \
     && ln -s /usr/local/rustsbi/share/rustsbi /usr/local/share/rustsbi
-ENV PATH="/usr/local/qemu/bin:${PATH}"
+ENV PATH="/usr/local/qemu/bin:/usr/local/dev-tools/bin:${PATH}"
+
+#= The final stages to produce the OSDK development image ====================
+
+FROM osdk-base AS osdk-final
 
 # Install OVMF built from the previous stages
 COPY --from=ovmf /root/edk2/Build/OvmfX64/RELEASE_GCC5/FV/ /root/ovmf/release
