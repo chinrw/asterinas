@@ -10,18 +10,17 @@ jobs:
       fail-fast: false
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
-        env: [shell, docker, stacked]
+        env: [shell, docker]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
       - name: Test the product commit without the fork-only harness
         run: |
           cp .github/scripts/shared-dev-tools.sh "$RUNNER_TEMP/smoke.sh"
-          cp .github/scripts/osdk-no-channel.patch "$RUNNER_TEMP/"
           git switch --detach HEAD^2
           git log -1 --oneline
           df -h /
@@ -42,11 +41,6 @@ jobs:
           done
           nix develop --accept-flake-config --ignore-environment --keep HOME --keep CARGO_HOME \
             --command bash "$RUNNER_TEMP/smoke.sh" "$roots"
-      - name: Apply the channel removal from upstream PR 4424 (0f6c5881f)
-        if: matrix.env == 'stacked'
-        run: |
-          git apply --unidiff-zero "$RUNNER_TEMP/osdk-no-channel.patch"
-          echo "17b00980e0a325076fe98e551cd702a013f8efe8b96b2287f9aa458765f40a99  osdk/tools/docker/Dockerfile" | sha256sum -c -
       - name: Build the OSDK image
         if: matrix.env != 'shell'
         run: |
@@ -57,17 +51,15 @@ jobs:
       - name: Run checks before and after the downstream cleanup
         if: matrix.env != 'shell'
         run: |
-          docker run --rm -e VARIANT="${{ matrix.env }}" -v "$PWD:/src:ro" -v "$RUNNER_TEMP/smoke.sh:/smoke.sh:ro" \
+          docker run --rm -v "$PWD:/src:ro" -v "$RUNNER_TEMP/smoke.sh:/smoke.sh:ro" \
             asterinas/osdk-dev:probe bash -euc '
               cp -a /src/. .
               git config --global --add safe.directory "$PWD"
               for name in cargo-objcopy cargo-udeps cargo-expand mdbook mdbook-mermaid lychee typos; do
                 test ! -e "/root/.cargo/bin/$name"
               done
-              if [[ $VARIANT == stacked ]]; then
-                test -z "$(nix-channel --list)"
-                test ! -s /root/.nix-channels
-              fi
+              test -z "$(nix-channel --list)"
+              test ! -s /root/.nix-channels
               pkg-config --modversion openssl sqlite3
               cat >/tmp/native.c <<EOF
           #include <openssl/ssl.h>
@@ -93,3 +85,18 @@ jobs:
               export CARGO_NET_OFFLINE=true
               bash /smoke.sh /nix/var/nix/gcroots
             '
+      - name: Measure both commits on the same host
+        if: matrix.env == 'docker'
+        run: |
+          set -eo pipefail
+          base=$(git rev-parse HEAD^)
+          head=$(git rev-parse HEAD)
+          rust_version=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+          git archive "$base" | docker build --build-arg ASTER_RUST_VERSION="$rust_version" \
+            -t asterinas/osdk-dev:baseline -f osdk/tools/docker/Dockerfile -
+          before=$(docker image inspect --format '{{.Size}}' asterinas/osdk-dev:baseline)
+          after=$(docker image inspect --format '{{.Size}}' asterinas/osdk-dev:probe)
+          docker version --format 'Server: {{.Server.Version}}'
+          echo "OSDK_SIZE $(uname -m) $base $before $head $after"
+          printf 'OSDK on %s: %s bytes (%s) to %s bytes (%s)\n' \
+            "$(uname -m)" "$before" "$base" "$after" "$head" >> "$GITHUB_STEP_SUMMARY"

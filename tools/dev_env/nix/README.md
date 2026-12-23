@@ -61,9 +61,9 @@ Review the lock diff, then run the validation commands below.
 If Nix reports that `nix-command` or `flakes` is disabled,
 add `--extra-experimental-features 'nix-command flakes'` to the command.
 
-The [OSDK Docker image](../../../osdk/tools/docker/Dockerfile)
-creates its `nixpkgs` and `nixos` channels from the locked revision when built.
-Updating `flake.lock` does not change the channels in published Docker images,
+The development Docker images bake in the `flake.lock` revision of `nixpkgs` at build time
+instead of configuring `nix-channel` subscriptions.
+Updating `flake.lock` does not change the revision pinned in published Docker images,
 so rebuild the Docker image chain to pick up the new revision.
 The "Check nixpkgs source" step in the
 [Test Nix flake workflow](../../../.github/workflows/test_nix_flake.yml)
@@ -80,7 +80,6 @@ The shell omits klint, because no build or check target invokes it.
 ## Docker builds
 
 The [OSDK Docker image](../../../osdk/tools/docker/Dockerfile) installs Nix with flakes enabled,
-registers the `nixpkgs` and `nixos` channels from `flake.lock`,
 copies the flake files into `/usr/local/share/aster-nix`,
 and links [`install-aster-nix-pkg`](../install-aster-nix-pkg) into `/usr/local/bin`.
 Downstream Dockerfiles and container shells can run
@@ -88,11 +87,15 @@ Downstream Dockerfiles and container shells can run
 to install a package defined by the copied files, such as `qemu` or `vdso`.
 The script pins each output under `/nix/var/nix/gcroots/` and links `<dest>` to it.
 
-Preserve those named roots when changing cleanup steps in the
-[prebuilt Nix packages Docker image](../docker/prebuilt-nix-packages/Dockerfile),
+The [prebuilt Nix packages Docker image](../docker/prebuilt-nix-packages/Dockerfile)
+pins the locked `nixpkgs` source at `/nix/var/nix/gcroots/aster-nixpkgs`
+and configures `nix-path` in `/etc/nix/nix.conf` for `<nixpkgs>` lookups.
+
+Preserve those named roots under `/nix/var/nix/gcroots/`
+when changing cleanup steps in the prebuilt Nix packages Docker image,
 which removes automatic roots before building the test packages.
-Do not run garbage collection after the final `initramfs_pkgs`
-build or in downstream Dockerfiles.
+Do not run garbage collection after the final `initramfs_pkgs` build
+or in downstream Dockerfiles.
 That build leaves unrooted dependencies such as `stdenvNoCC` in the store for CI.
 
 ## Validation
