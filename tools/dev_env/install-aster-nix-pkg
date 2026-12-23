@@ -14,7 +14,7 @@ Usage:
   install-aster-nix-pkg [-h | --help]
 
 Arguments:
-  <package>   Package output name defined under tools/dev_env/nix (e.g., qemu, vdso).
+  <package>   Package from the flake files in the image (e.g., qemu, vdso).
   <dest>      Destination path linked to the installed package.
 
 Options:
