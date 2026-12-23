@@ -7,7 +7,7 @@ If you only want to use the shell, read
 ## File organization
 
 - The root [`flake.nix`](../../../flake.nix) declares the inputs
-  and exports the development shells, boot-stack packages, and vDSO files
+  and exports the development shells, host tools, boot-stack packages, and vDSO files
   for `x86_64-linux` and `aarch64-linux`.
 - [`overlay.nix`](overlay.nix) assembles the Rust toolchain, the vDSO source,
   and the project-specific packages into a nixpkgs overlay.
@@ -73,10 +73,12 @@ fails if [`distro/nixpkgs.nix`](../../../distro/nixpkgs.nix) resolves to a diffe
 Make-based builds read `flake.lock` directly,
 so update the lock itself to test a nixpkgs change across all entry points.
 
-The `typos` version is pinned to the one in the OSDK Dockerfile
-through a separate nixpkgs input, because that Dockerfile checks the spelling with a fixed release.
-The other tools that the Dockerfile installs with `cargo install`
-come from the main nixpkgs input and may be older or newer than the Docker versions.
+The OSDK image and the development shell use the main `nixpkgs` input
+for `cargo-binutils`, `cargo-expand`, `cargo-udeps`, `lychee`, `mdbook`, and `mdbook-mermaid`.
+To update `typos` in both environments,
+change the `nixpkgs-typos` revision in [`flake.nix`](../../../flake.nix)
+and run `nix flake update nixpkgs-typos`.
+
 The shell omits klint, because no build or check target invokes it.
 
 ## Docker builds
@@ -86,7 +88,7 @@ copies the flake files into `/usr/local/share/aster-nix`,
 and links [`install-aster-nix-pkg`](../install-aster-nix-pkg) into `/usr/local/bin`.
 Downstream Dockerfiles and container shells can run
 `install-aster-nix-pkg [--gc] <package> <dest>`
-to install any package defined under `tools/dev_env/nix` (such as `qemu` and `vdso`).
+to install a package from the flake in the image, such as `qemu` or `vdso`.
 The script pins each output under `/nix/var/nix/gcroots/` and links `<dest>` to it.
 
 The [prebuilt Nix packages Docker image](../docker/prebuilt-nix-packages/Dockerfile)
