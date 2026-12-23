@@ -200,8 +200,9 @@ COPY tools/dev_env/nix /usr/local/share/aster-nix/tools/dev_env/nix
 COPY --chmod=755 tools/dev_env/install-aster-nix-pkg /usr/local/share/aster-nix/tools/dev_env/install-aster-nix-pkg
 RUN ln -s /usr/local/share/aster-nix/tools/dev_env/install-aster-nix-pkg /usr/local/bin/install-aster-nix-pkg
 
-# Use the same tool versions as the Nix development shell. Run GC in this
-# layer so Docker doesn't retain build dependencies.
+# Install the host tools, RustSBI, and QEMU from the same flake as the Nix shell.
+# Run Nix garbage collection (`--gc`) on the last install in this layer.
+# Deleting build dependencies in a later layer would not shrink the Docker image.
 RUN --mount=type=cache,target=/root/.cache/nix <<'EOF'
 set -eu
 for tool in cargo-binutils cargo-expand cargo-udeps lychee mdbook mdbook-mermaid typos; do

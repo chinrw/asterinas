@@ -73,8 +73,12 @@ fails if [`distro/nixpkgs.nix`](../../../distro/nixpkgs.nix) resolves to a diffe
 Make-based builds read `flake.lock` directly,
 so update the lock itself to test a nixpkgs change across all entry points.
 
-The OSDK image and development shell use the same nixpkgs input for Cargo subcommands and documentation tools.
-Both take `typos` 1.39.0 from the separate `nixpkgs-typos` input.
+The OSDK image and the development shell use the main `nixpkgs` input
+for `cargo-binutils`, `cargo-expand`, `cargo-udeps`, `lychee`, `mdbook`, and `mdbook-mermaid`.
+To update `typos` in both environments,
+change the `nixpkgs-typos` revision in [`flake.nix`](../../../flake.nix)
+and run `nix flake update nixpkgs-typos`.
+
 The shell omits klint, because no build or check target invokes it.
 
 ## Docker builds
@@ -84,7 +88,7 @@ copies the flake files into `/usr/local/share/aster-nix`,
 and links [`install-aster-nix-pkg`](../install-aster-nix-pkg) into `/usr/local/bin`.
 Downstream Dockerfiles and container shells can run
 `install-aster-nix-pkg [--gc] <package> <dest>`
-to install a package defined by the copied files, such as `qemu` or `vdso`.
+to install a package from the flake in the image, such as `qemu` or `vdso`.
 The script pins each output under `/nix/var/nix/gcroots/` and links `<dest>` to it.
 
 The [prebuilt Nix packages Docker image](../docker/prebuilt-nix-packages/Dockerfile)

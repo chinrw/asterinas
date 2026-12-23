@@ -14,7 +14,7 @@ Usage:
   install-aster-nix-pkg [-h | --help]
 
 Arguments:
-  <package>   Package from the flake files in the image (e.g., qemu, vdso).
+  <package>   Package name in the flake (e.g., cargo-binutils for cargo-objcopy).
   <dest>      Destination path linked to the installed package.
 
 Options:
