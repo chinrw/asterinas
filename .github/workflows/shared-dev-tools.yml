@@ -1,4 +1,4 @@
-name: Validate shared development tools
+name: Validate development tool versions
 on:
   push:
     branches: [ci/shared-dev-tools]
@@ -29,14 +29,18 @@ jobs:
       - name: Run shell checks with competing user-installed commands
         if: matrix.env == 'shell'
         run: |
-          bundle=$(nix build --accept-flake-config --no-update-lock-file --no-link --print-out-paths .#dev-tools)
+          roots="$RUNNER_TEMP/tools"
+          mkdir -p "$roots"
+          for tool in cargo-binutils cargo-expand cargo-udeps lychee mdbook mdbook-mermaid typos; do
+            nix build --accept-flake-config --no-update-lock-file --out-link "$roots/$tool" ".#$tool"
+          done
           export CARGO_HOME="$RUNNER_TEMP/cargo"
           mkdir -p "$CARGO_HOME/bin"
           for tool in cargo-objcopy cargo-udeps cargo-expand mdbook mdbook-mermaid lychee typos; do
             ln -s /bin/false "$CARGO_HOME/bin/$tool"
           done
           nix develop --accept-flake-config --ignore-environment --keep HOME --keep CARGO_HOME \
-            --command bash "$RUNNER_TEMP/smoke.sh" "$bundle"
+            --command bash "$RUNNER_TEMP/smoke.sh" "$roots"
       - name: Build the OSDK image
         if: matrix.env == 'docker'
         run: |
@@ -59,9 +63,9 @@ jobs:
               apt-get install -y --no-install-recommends jq
               export RUSTSBI_DIR=/usr/local/share/rustsbi
               test "$(realpath "$RUSTSBI_DIR")" = "$(realpath /nix/var/nix/gcroots/rustsbi/share/rustsbi)"
-              bash /smoke.sh /nix/var/nix/gcroots/dev-tools
+              bash /smoke.sh /nix/var/nix/gcroots
               rm -f /nix/var/nix/gcroots/auto/*
               nix-collect-garbage -d
               export CARGO_NET_OFFLINE=true
-              bash /smoke.sh /nix/var/nix/gcroots/dev-tools
+              bash /smoke.sh /nix/var/nix/gcroots
             '

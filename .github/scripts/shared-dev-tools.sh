@@ -1,13 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
-bundle=$1
+roots=$1
 work=$(mktemp -d)
-echo "host=$(uname -m) bundle=$bundle"
+echo "host=$(uname -m) roots=$roots"
 sha256sum "$RUSTSBI_DIR/rustsbi-prototyper-dynamic.bin"
 for name in cargo-objcopy rust-objcopy cargo-udeps cargo-expand mdbook mdbook-mermaid lychee typos; do
     actual=$(command -v "$name")
     echo "$name: $actual -> $(realpath "$actual")"
-    test "$(realpath "$actual")" = "$(realpath "$bundle/bin/$name")"
+    case "$name" in
+        cargo-objcopy|rust-objcopy) pkg=cargo-binutils ;;
+        *) pkg=$name ;;
+    esac
+    test "$(realpath "$actual")" = "$(realpath "$roots/$pkg/bin/$name")"
 done
 cargo --version
 cargo expand --version

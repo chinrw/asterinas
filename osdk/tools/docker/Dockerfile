@@ -177,6 +177,10 @@ RUN curl https://sh.rustup.rs -sSf | \
         loongarch64-unknown-none-softfloat \
         aarch64-unknown-none-softfloat
 
+#= The final stages to produce the OSDK development image ====================
+
+FROM osdk-base AS osdk-final
+
 # Install klint. Pin the Klint commit compatible with the Asterinas toolchain.
 RUN cargo install klint --git https://github.com/Rust-for-Linux/klint --rev 3b092315
 
@@ -211,16 +215,18 @@ COPY tools/dev_env/nix /usr/local/share/aster-nix/tools/dev_env/nix
 COPY --chmod=755 tools/dev_env/install-aster-nix-pkg /usr/local/share/aster-nix/tools/dev_env/install-aster-nix-pkg
 RUN ln -s /usr/local/share/aster-nix/tools/dev_env/install-aster-nix-pkg /usr/local/bin/install-aster-nix-pkg
 
-# Share development tools, QEMU and RustSBI with the Nix development shell.
-RUN install-aster-nix-pkg dev-tools /usr/local/dev-tools \
-    && install-aster-nix-pkg rustsbi /usr/local/rustsbi \
-    && install-aster-nix-pkg --gc qemu /usr/local/qemu \
-    && ln -s /usr/local/rustsbi/share/rustsbi /usr/local/share/rustsbi
-ENV PATH="/usr/local/qemu/bin:/usr/local/dev-tools/bin:${PATH}"
-
-#= The final stages to produce the OSDK development image ====================
-
-FROM osdk-base AS osdk-final
+# Run GC in the same layer so Docker doesn't retain build dependencies.
+RUN <<'EOF'
+set -eu
+for tool in cargo-binutils cargo-expand cargo-udeps lychee mdbook mdbook-mermaid typos; do
+    install-aster-nix-pkg "$tool" "/usr/local/$tool"
+    ln -s "/usr/local/$tool/bin/"* /usr/local/bin/
+done
+install-aster-nix-pkg rustsbi /usr/local/rustsbi
+install-aster-nix-pkg --gc qemu /usr/local/qemu
+ln -s /usr/local/rustsbi/share/rustsbi /usr/local/share/rustsbi
+EOF
+ENV PATH="/usr/local/qemu/bin:${PATH}"
 
 # Install OVMF built from the previous stages
 COPY --from=ovmf /root/edk2/Build/OvmfX64/RELEASE_GCC5/FV/ /root/ovmf/release

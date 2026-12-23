@@ -4,7 +4,13 @@
   mkShell,
   asterinas-rust-toolchain,
   asterinas-vdso,
-  dev-tools,
+  cargo-binutils,
+  cargo-expand,
+  cargo-udeps,
+  lychee,
+  mdbook,
+  mdbook-mermaid,
+  typos,
   clang,
   clang-tools,
   git,
@@ -40,6 +46,15 @@
 }:
 
 let
+  cargoTools = [
+    cargo-binutils
+    cargo-expand
+    cargo-udeps
+    lychee
+    mdbook
+    mdbook-mermaid
+    typos
+  ];
   hostCommon = [
     clang
     clang-tools
@@ -102,8 +117,8 @@ in
 mkShell {
   packages = [
     asterinas-rust-toolchain
-    dev-tools
   ]
+  ++ cargoTools
   ++ hostCommon
   ++ bootAndHostTools
   ++ benchmarkHostClients;

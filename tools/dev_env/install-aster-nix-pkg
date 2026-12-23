@@ -14,7 +14,7 @@ Usage:
   install-aster-nix-pkg [-h | --help]
 
 Arguments:
-  <package>   Flake package name (e.g., dev-tools, qemu, vdso).
+  <package>   Flake package name (e.g., qemu, vdso).
   <dest>      Destination path linked to the installed package.
 
 Options:

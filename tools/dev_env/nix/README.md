@@ -7,7 +7,7 @@ If you only want to use the shell, read
 ## File organization
 
 - The root [`flake.nix`](../../../flake.nix) declares the inputs
-  and exports the development shells, development tools, boot-stack packages, and vDSO files
+  and exports the development shells, boot-stack packages, and vDSO files
   for `x86_64-linux` and `aarch64-linux`.
 - [`overlay.nix`](overlay.nix) assembles the Rust toolchain, the vDSO source,
   and the project-specific packages into a nixpkgs overlay.
@@ -50,10 +50,9 @@ That first run is expected to fail with a hash mismatch.
 The error prints the real hash after `got:`, so copy that value into the file.
 The workflow then rebuilds the packages and boots the kernel from them.
 
-The Docker images share [QEMU](packages/qemu.nix), [RustSBI](packages/rustsbi.nix),
-and the vDSO files (`asterinas-vdso` in [`overlay.nix`](overlay.nix)) with the development shell.
-Update the version or revision and hash in Nix, build the affected flake package
-(e.g., `nix build .#rustsbi`), and rebuild the Docker image chain.
+QEMU ([`packages/qemu.nix`](packages/qemu.nix)), RustSBI ([`packages/rustsbi.nix`](packages/rustsbi.nix)), and the vDSO files (`asterinas-vdso` in [`overlay.nix`](overlay.nix)) are shared with the Docker images.
+Update the version or revision and hash in Nix, verify with `nix build .#qemu`, `nix build .#rustsbi`, or `nix build .#vdso`,
+and rebuild the Docker image chain.
 
 To update the main nixpkgs source, run `nix flake update nixpkgs` from the repository root,
 either on a host with Nix installed or inside the project development container.
@@ -74,10 +73,8 @@ fails if [`distro/nixpkgs.nix`](../../../distro/nixpkgs.nix) resolves to a diffe
 Make-based builds read `flake.lock` directly,
 so update the lock itself to test a nixpkgs change across all entry points.
 
-The development shell and OSDK image share the `dev-tools` package in [`flake.nix`](../../../flake.nix).
-Edit its `paths` list and run `nix build .#dev-tools` to check the result.
-The tools follow the main nixpkgs input except for `typos`,
-which uses `nixpkgs-typos` to stay at 1.39.0.
+The OSDK image and development shell use the same nixpkgs input for Cargo subcommands and documentation tools.
+Both take `typos` 1.39.0 from the separate `nixpkgs-typos` input.
 The shell omits klint, because no build or check target invokes it.
 
 ## Docker builds
@@ -88,7 +85,7 @@ copies the flake files into `/usr/local/share/aster-nix`,
 and links [`install-aster-nix-pkg`](../install-aster-nix-pkg) into `/usr/local/bin`.
 Downstream Dockerfiles and container shells can run
 `install-aster-nix-pkg [--gc] <package> <dest>`
-to install a flake package such as `dev-tools`, `qemu`, or `vdso`.
+to install a flake package such as `qemu` or `vdso`.
 The script pins each output under `/nix/var/nix/gcroots/` and links `<dest>` to it.
 
 Preserve those named roots when changing cleanup steps in the
