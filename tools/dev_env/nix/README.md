@@ -1,13 +1,13 @@
 # Maintaining the Nix Development Environment
 
-This document is for developers who edit the Nix files in this directory.
+Use this guide to update the development shell and the packages it shares with Docker.
 If you only want to use the shell, read
 [Using Nix for Development](../../../book/src/kernel/nix-development.md) instead.
 
 ## File organization
 
 - The root [`flake.nix`](../../../flake.nix) declares the inputs
-  and exports the development shells, boot-stack packages, and vDSO files
+  and exports the development shells, host tools, boot-stack packages, and vDSO files
   for `x86_64-linux` and `aarch64-linux`.
 - [`overlay.nix`](overlay.nix) assembles the Rust toolchain, the vDSO source,
   and the project-specific packages into a nixpkgs overlay.
@@ -32,6 +32,27 @@ the definitions that the Docker image installs with `make install_host_pkgs`.
 
 ## Dependency versions
 
+### Shared development tools
+
+Docker and the development shell choose their tools independently.
+By default, both use the locked `nixpkgs` with the project overlay.
+[`flake.nix`](../../../flake.nix) exposes these defaults as `legacyPackages`
+so Docker can build tools by name.
+An entry in `packages` overrides the default for both `nix build`
+and the matching argument to [`devshell.nix`](devshell.nix).
+
+The main `nixpkgs` input sets the versions of `cargo-binutils`, `cargo-expand`,
+`cargo-udeps`, `lychee`, `mdbook`, and `mdbook-mermaid`.
+To pin one of them separately, add an entry under its name in `packages`.
+Remove the entry to follow the main input again.
+
+Both environments pin `typos` to 1.39.0 through a separate `nixpkgs-typos` input.
+The version in the main input flags the valid field name `msg_controllen` as a spelling error.
+To update `typos`, change the `nixpkgs-typos` revision in [`flake.nix`](../../../flake.nix),
+run `nix flake update nixpkgs-typos`, and rebuild the Docker images.
+
+### Rust and boot tools
+
 The Rust toolchain is read from [`rust-toolchain.toml`](../../../rust-toolchain.toml),
 and the shell adds `rust-analyzer` from the same nightly.
 RustSBI uses the `rust-toolchain.toml` in its pinned upstream source.
@@ -54,6 +75,10 @@ QEMU ([`packages/qemu.nix`](packages/qemu.nix)), RustSBI ([`packages/rustsbi.nix
 Update the version or revision and hash in Nix, verify with `nix build .#qemu`, `nix build .#rustsbi`, or `nix build .#vdso`,
 and rebuild the Docker image chain.
 
+The shell omits `klint` because no build or check target invokes it.
+
+### Updating nixpkgs
+
 To update the main nixpkgs source, run `nix flake update nixpkgs` from the repository root,
 either on a host with Nix installed or inside the project development container.
 The development shell and Make-based builds both read this source from `flake.lock`.
@@ -73,21 +98,24 @@ fails if [`distro/nixpkgs.nix`](../../../distro/nixpkgs.nix) resolves to a diffe
 Make-based builds read `flake.lock` directly,
 so update the lock itself to test a nixpkgs change across all entry points.
 
-The `typos` version is pinned to the one in the OSDK Dockerfile
-through a separate nixpkgs input, because that Dockerfile checks the spelling with a fixed release.
-The other tools that the Dockerfile installs with `cargo install`
-come from the main nixpkgs input and may be older or newer than the Docker versions.
-The shell omits klint, because no build or check target invokes it.
-
 ## Docker builds
 
-The [OSDK Docker image](../../../osdk/tools/docker/Dockerfile) installs Nix with flakes enabled,
-copies the flake files into `/usr/local/share/aster-nix`,
-and links [`install-aster-nix-pkg`](../install-aster-nix-pkg) into `/usr/local/bin`.
-Downstream Dockerfiles and container shells can run
-`install-aster-nix-pkg [--gc] <package> <dest>`
-to install any package defined under `tools/dev_env/nix` (such as `qemu` and `vdso`).
-The script pins each output under `/nix/var/nix/gcroots/` and links `<dest>` to it.
+In a downstream Dockerfile or container shell,
+use [`install-aster-nix-pkg`](../install-aster-nix-pkg) to install a package such as `qemu` or `vdso`.
+The [OSDK Dockerfile](../../../osdk/tools/docker/Dockerfile) puts the installer in `/usr/local/bin`
+and copies the flake to `/usr/local/share/aster-nix`.
+The installer uses that copy, not a mounted checkout.
+Packages that require files outside the copied source tree are unavailable.
+
+In `install-aster-nix-pkg [--gc] <package> <dest>`,
+use the same package name as in `nix build .#<package>`.
+For example, `cargo-binutils` provides both `cargo-objcopy` and `rust-objcopy`.
+The installer replaces any file or symlink at `<dest>` with a link to the package.
+It does not change `PATH`, so the OSDK Dockerfile links each command into `/usr/local/bin`.
+
+The installer creates a named garbage collection root for each package under `/nix/var/nix/gcroots/`.
+The optional `--gc` collects unused paths across the entire Nix store.
+The OSDK Dockerfile runs it on the last install to remove unused paths before Docker saves the layer.
 
 The [prebuilt Nix packages Docker image](../docker/prebuilt-nix-packages/Dockerfile)
 pins the locked `nixpkgs` source at `/nix/var/nix/gcroots/aster-nixpkgs`
