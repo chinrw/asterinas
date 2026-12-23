@@ -8,8 +8,15 @@
 
 static struct sockaddr_nl sk_addr = { .nl_family = AF_NETLINK };
 
-#define C_PORT 1001
-#define S_PORT 1002
+// Calling `connect()` on an unbound Netlink socket assigns its `nl_pid`
+// automatically, trying the process ID first (see `netlink(7)`).
+// Keep explicit ports in the top 4096 IDs (`0xfffff000`-`0xffffffff`),
+// above signed 32-bit PIDs and Linux's `0x80000000`-`0xffffefff` fallback.
+// Otherwise `sk_connected` could collide with `C_PORT`
+// or become its own peer on `S_PORT`
+// (breaking the rebind, send, and recv error checks).
+#define C_PORT 0xffffff01U
+#define S_PORT 0xffffff02U
 
 static int sk_unbound;
 static int sk_bound;
@@ -49,7 +56,8 @@ FN_TEST(getsockname)
 		 addrlen == sizeof(saddr) && saddr.nl_pid == C_PORT);
 
 	TEST_RES(getsockname(sk_connected, psaddr, &addrlen),
-		 addrlen == sizeof(saddr) && saddr.nl_pid != C_PORT);
+		 addrlen == sizeof(saddr) && saddr.nl_pid != 0 &&
+			 saddr.nl_pid != C_PORT && saddr.nl_pid != S_PORT);
 }
 END_TEST()
 

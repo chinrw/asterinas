@@ -8,8 +8,18 @@
 
 static struct sockaddr_nl sk_addr = { .nl_family = AF_NETLINK };
 
-#define C_PORT 1001
-#define S_PORT 1002
+// Calling `connect()` on an unbound Netlink socket assigns its `nl_pid`
+// automatically, trying the process ID first (see `netlink(7)`).
+// Keep every explicit port in the top 4096 IDs (`0xfffff000`-`0xffffffff`),
+// above signed 32-bit PIDs and Linux's `0x80000000`-`0xffffefff` fallback.
+// Otherwise `sk_connected`, which stays open across subtests,
+// could collide with `C_PORT`, become its own peer on `S_PORT`
+// (breaking the rebind, send, and recv error checks),
+// or occupy `GROUP_PORT` or `MEMBERSHIP_PORT` before later `bind()` subtests.
+#define C_PORT 0xffffff01U
+#define S_PORT 0xffffff02U
+#define GROUP_PORT 0xffffff03U
+#define MEMBERSHIP_PORT 0xffffff04U
 
 static int sk_unbound;
 static int sk_bound;
@@ -25,8 +35,8 @@ FN_SETUP(setup)
 	sk_addr.nl_pid = C_PORT;
 	CHECK(bind(sk_bound, (struct sockaddr *)&sk_addr, sizeof(sk_addr)));
 
-	sk_connected = CHECK(
-		socket(PF_NETLINK, SOCK_DGRAM | SOCK_NONBLOCK, NETLINK_ROUTE));
+	sk_connected = CHECK(socket(PF_NETLINK, SOCK_DGRAM | SOCK_NONBLOCK,
+				    NETLINK_KOBJECT_UEVENT));
 	sk_addr.nl_pid = S_PORT;
 	CHECK(connect(sk_connected, (struct sockaddr *)&sk_addr,
 		      sizeof(sk_addr)));
@@ -49,7 +59,8 @@ FN_TEST(getsockname)
 		 addrlen == sizeof(saddr) && saddr.nl_pid == C_PORT);
 
 	TEST_RES(getsockname(sk_connected, psaddr, &addrlen),
-		 addrlen == sizeof(saddr) && saddr.nl_pid != C_PORT);
+		 addrlen == sizeof(saddr) && saddr.nl_pid != 0 &&
+			 saddr.nl_pid != C_PORT && saddr.nl_pid != S_PORT);
 }
 END_TEST()
 
@@ -176,28 +187,27 @@ FN_TEST(bind_to_group)
 	struct sockaddr_nl saddr = { .nl_family = AF_NETLINK };
 	struct sockaddr *psaddr = (struct sockaddr *)&saddr;
 	socklen_t addrlen = sizeof(saddr);
-	int port = 1003;
 
 	int sk_new = TEST_SUCC(socket(PF_NETLINK, SOCK_DGRAM | SOCK_NONBLOCK,
 				      NETLINK_KOBJECT_UEVENT));
 
-	saddr.nl_pid = port;
+	saddr.nl_pid = GROUP_PORT;
 	saddr.nl_groups = 0x1111;
 	TEST_SUCC(bind(sk_new, psaddr, addrlen));
 	TEST_RES(getsockname(sk_new, psaddr, &addrlen),
-		 saddr.nl_pid == port && saddr.nl_groups == 0x1111);
+		 saddr.nl_pid == GROUP_PORT && saddr.nl_groups == 0x1111);
 
 	saddr.nl_groups = 0x111100;
 	TEST_SUCC(bind(sk_new, psaddr, addrlen));
 	TEST_RES(getsockname(sk_new, psaddr, &addrlen),
-		 saddr.nl_pid == port && saddr.nl_groups == 0x111100);
+		 saddr.nl_pid == GROUP_PORT && saddr.nl_groups == 0x111100);
 
 	saddr.nl_groups = -1;
 	TEST_SUCC(bind(sk_new, psaddr, addrlen));
 	TEST_RES(getsockname(sk_new, psaddr, &addrlen),
-		 saddr.nl_pid == port && saddr.nl_groups == 0xffffffff);
+		 saddr.nl_pid == GROUP_PORT && saddr.nl_groups == 0xffffffff);
 
-	saddr.nl_pid = 2003;
+	saddr.nl_pid = GROUP_PORT + 1;
 	TEST_ERRNO(bind(sk_new, psaddr, addrlen), EINVAL);
 
 	TEST_SUCC(close(sk_new));
@@ -211,7 +221,6 @@ FN_TEST(add_and_drop_membership)
 				     .nl_groups = 0xbeef };
 	struct sockaddr *psaddr = (struct sockaddr *)&saddr;
 	socklen_t addrlen = sizeof(saddr);
-	int port = 1004;
 
 	int sk_new = TEST_SUCC(socket(PF_NETLINK, SOCK_DGRAM | SOCK_NONBLOCK,
 				      NETLINK_KOBJECT_UEVENT));
@@ -225,20 +234,20 @@ FN_TEST(add_and_drop_membership)
 	char buf[1] = { 'z' };
 	TEST_ERRNO(recv(sk_new, buf, 1, 0), EAGAIN);
 
-	saddr.nl_pid = port;
+	saddr.nl_pid = MEMBERSHIP_PORT;
 	TEST_SUCC(bind(sk_new, psaddr, addrlen));
 	TEST_RES(getsockname(sk_new, psaddr, &addrlen),
-		 saddr.nl_pid == port && saddr.nl_groups == 1);
+		 saddr.nl_pid == MEMBERSHIP_PORT && saddr.nl_groups == 1);
 
 	TEST_SUCC(setsockopt(sk_new, SOL_NETLINK, NETLINK_ADD_MEMBERSHIP,
 			     &group, sizeof(group)));
 	TEST_RES(getsockname(sk_new, psaddr, &addrlen),
-		 saddr.nl_pid == port && saddr.nl_groups == group);
+		 saddr.nl_pid == MEMBERSHIP_PORT && saddr.nl_groups == group);
 
 	TEST_SUCC(setsockopt(sk_new, SOL_NETLINK, NETLINK_DROP_MEMBERSHIP,
 			     &group, sizeof(group)));
 	TEST_RES(getsockname(sk_new, psaddr, &addrlen),
-		 saddr.nl_pid == port && saddr.nl_groups == 0);
+		 saddr.nl_pid == MEMBERSHIP_PORT && saddr.nl_groups == 0);
 
 	group = 2;
 	TEST_SUCC(setsockopt(sk_new, SOL_NETLINK, NETLINK_DROP_MEMBERSHIP,
