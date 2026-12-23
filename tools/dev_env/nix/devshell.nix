@@ -4,8 +4,6 @@
   mkShell,
   asterinas-rust-toolchain,
   asterinas-vdso,
-  # Tools osdk/tools/docker/Dockerfile installs with `cargo install`; nixpkgs
-  # provides them here, so versions may lag the Docker pins.
   cargo-binutils,
   cargo-expand,
   cargo-udeps,

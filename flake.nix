@@ -15,7 +15,7 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
-    # Match typos 1.39.0 from osdk/tools/docker/Dockerfile.
+    # Keep typos at 1.39.0 when updating the main nixpkgs input.
     nixpkgs-typos.url = "github:NixOS/nixpkgs/c5ae371f1a6a7fd27823bc500d9390b38c05fa55";
     rust-overlay = {
       url = "github:oxalica/rust-overlay";
@@ -55,11 +55,21 @@
 
       devShells = forAllSystems (pkgs: {
         default = pkgs.callPackage ./tools/dev_env/nix/devshell.nix {
-          typos = nixpkgs-typos.legacyPackages.${pkgs.stdenv.hostPlatform.system}.typos;
+          inherit (self.packages.${pkgs.stdenv.hostPlatform.system}) typos;
         };
       });
 
       packages = forAllSystems (pkgs: {
+        inherit (pkgs)
+          cargo-binutils
+          cargo-expand
+          cargo-udeps
+          lychee
+          mdbook
+          mdbook-mermaid
+          ;
+        typos = nixpkgs-typos.legacyPackages.${pkgs.stdenv.hostPlatform.system}.typos;
+
         qemu = pkgs.asterinas-qemu;
         grub = pkgs.asterinas-grub;
         ovmf = pkgs.asterinas-ovmf;
