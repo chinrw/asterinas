@@ -158,9 +158,9 @@ RUN apt update \
     grub-efi-amd64 \
     grub2-common \
     libsqlite3-dev      `# used by klint` \
-    libssl-dev \
+    libssl-dev          `# Downstream projects need these headers to build against OpenSSL.` \
     mtools              `# used by grub-mkrescue` \
-    pkg-config \
+    pkg-config          `# Build scripts use this to find OpenSSL and SQLite.` \
     xorriso \
     && apt clean \
     && rm -rf /var/lib/apt/lists/*
