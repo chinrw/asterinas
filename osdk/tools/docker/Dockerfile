@@ -158,7 +158,9 @@ RUN apt update \
     grub-efi-amd64 \
     grub2-common \
     libsqlite3-dev      `# used by klint` \
+    libssl-dev \
     mtools              `# used by grub-mkrescue` \
+    pkg-config \
     xorriso \
     && apt clean \
     && rm -rf /var/lib/apt/lists/*

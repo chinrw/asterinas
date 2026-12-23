@@ -10,7 +10,7 @@ jobs:
       fail-fast: false
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
-        env: [shell, docker]
+        env: [shell, docker, stacked]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     steps:
@@ -21,6 +21,7 @@ jobs:
       - name: Test the product commit without the fork-only harness
         run: |
           cp .github/scripts/shared-dev-tools.sh "$RUNNER_TEMP/smoke.sh"
+          cp .github/scripts/osdk-no-channel.patch "$RUNNER_TEMP/"
           git switch --detach HEAD^2
           git log -1 --oneline
           df -h /
@@ -41,23 +42,46 @@ jobs:
           done
           nix develop --accept-flake-config --ignore-environment --keep HOME --keep CARGO_HOME \
             --command bash "$RUNNER_TEMP/smoke.sh" "$roots"
+      - name: Apply the channel removal from upstream PR 4424 (0f6c5881f)
+        if: matrix.env == 'stacked'
+        run: |
+          git apply --unidiff-zero "$RUNNER_TEMP/osdk-no-channel.patch"
+          echo "17b00980e0a325076fe98e551cd702a013f8efe8b96b2287f9aa458765f40a99  osdk/tools/docker/Dockerfile" | sha256sum -c -
       - name: Build the OSDK image
-        if: matrix.env == 'docker'
+        if: matrix.env != 'shell'
         run: |
           rust_version=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
           docker build --build-arg ASTER_RUST_VERSION="$rust_version" \
             -t asterinas/osdk-dev:probe -f osdk/tools/docker/Dockerfile .
           docker image inspect --format '{{.Architecture}} {{.Id}} {{.Size}}' asterinas/osdk-dev:probe
       - name: Run checks before and after the downstream cleanup
-        if: matrix.env == 'docker'
+        if: matrix.env != 'shell'
         run: |
-          docker run --rm -v "$PWD:/src:ro" -v "$RUNNER_TEMP/smoke.sh:/smoke.sh:ro" \
+          docker run --rm -e VARIANT="${{ matrix.env }}" -v "$PWD:/src:ro" -v "$RUNNER_TEMP/smoke.sh:/smoke.sh:ro" \
             asterinas/osdk-dev:probe bash -euc '
               cp -a /src/. .
               git config --global --add safe.directory "$PWD"
               for name in cargo-objcopy cargo-udeps cargo-expand mdbook mdbook-mermaid lychee typos; do
                 test ! -e "/root/.cargo/bin/$name"
               done
+              if [[ $VARIANT == stacked ]]; then
+                test -z "$(nix-channel --list)"
+                test ! -s /root/.nix-channels
+              fi
+              pkg-config --modversion openssl sqlite3
+              cat >/tmp/native.c <<EOF
+          #include <openssl/ssl.h>
+          #include <sqlite3.h>
+          int main(void) {
+              SSL_CTX *ctx = SSL_CTX_new(TLS_method());
+              if (!ctx) return 1;
+              SSL_CTX_free(ctx);
+              return sqlite3_libversion_number() == 0;
+          }
+          EOF
+              cc /tmp/native.c -o /tmp/native $(pkg-config --cflags --libs openssl sqlite3)
+              /tmp/native
+              echo NATIVE_BUILD_PASS
               # jq is normally installed in kernel-dev for the book link checker.
               apt-get update -qq
               apt-get install -y --no-install-recommends jq
