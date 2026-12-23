@@ -7,7 +7,7 @@ If you only want to use the shell, read
 ## File organization
 
 - The root [`flake.nix`](../../../flake.nix) declares the inputs
-  and exports the development shells, boot-stack packages, and vDSO files
+  and exports the development shells, host tools, boot-stack packages, and vDSO files
   for `x86_64-linux` and `aarch64-linux`.
 - [`overlay.nix`](overlay.nix) assembles the Rust toolchain, the vDSO source,
   and the project-specific packages into a nixpkgs overlay.
@@ -85,7 +85,7 @@ copies the flake files into `/usr/local/share/aster-nix`,
 and links [`install-aster-nix-pkg`](../install-aster-nix-pkg) into `/usr/local/bin`.
 Downstream Dockerfiles and container shells can run
 `install-aster-nix-pkg [--gc] <package> <dest>`
-to install a flake package such as `qemu` or `vdso`.
+to install a package defined by the copied files, such as `qemu` or `vdso`.
 The script pins each output under `/nix/var/nix/gcroots/` and links `<dest>` to it.
 
 Preserve those named roots when changing cleanup steps in the

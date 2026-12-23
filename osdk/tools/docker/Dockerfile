@@ -215,12 +215,13 @@ COPY tools/dev_env/nix /usr/local/share/aster-nix/tools/dev_env/nix
 COPY --chmod=755 tools/dev_env/install-aster-nix-pkg /usr/local/share/aster-nix/tools/dev_env/install-aster-nix-pkg
 RUN ln -s /usr/local/share/aster-nix/tools/dev_env/install-aster-nix-pkg /usr/local/bin/install-aster-nix-pkg
 
-# Run GC in the same layer so Docker doesn't retain build dependencies.
+# Use the same tool versions as the Nix development shell. Run GC in this
+# layer so Docker doesn't retain build dependencies.
 RUN <<'EOF'
 set -eu
 for tool in cargo-binutils cargo-expand cargo-udeps lychee mdbook mdbook-mermaid typos; do
     install-aster-nix-pkg "$tool" "/usr/local/$tool"
-    ln -s "/usr/local/$tool/bin/"* /usr/local/bin/
+    cp --symbolic-link "/usr/local/$tool/bin/"* /usr/local/bin/
 done
 install-aster-nix-pkg rustsbi /usr/local/rustsbi
 install-aster-nix-pkg --gc qemu /usr/local/qemu

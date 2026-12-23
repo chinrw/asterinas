@@ -15,7 +15,7 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
-    # Keep typos at 1.39.0 when updating the main nixpkgs input.
+    # Keep typos at 1.39.0: the main nixpkgs version flags `msg_controllen`.
     nixpkgs-typos.url = "github:NixOS/nixpkgs/c5ae371f1a6a7fd27823bc500d9390b38c05fa55";
     rust-overlay = {
       url = "github:oxalica/rust-overlay";
