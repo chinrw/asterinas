@@ -20,6 +20,9 @@ If the crate-level manifest is found, OSDK uses it only.
 If the manifest is not found, OSDK will look into the
 workspace-level manifest.
 
+[`cargo osdk run-prebuilt`](commands/run-prebuilt.md) reads `--manifest-path` or `./OSDK.toml` directly without Cargo,
+and can boot without a manifest.
+
 ## Configurations
 
 Below, you will find a comprehensive version of
@@ -178,20 +181,14 @@ usually, the init shell.
 can include any POSIX shell compliant separators.
 
     Optional. The default value is empty.
+    See [QEMU overrides](#qemu-overrides) for command-line merging rules
+    and disallowed boot options.
 
-    Each argument should be in the form of `KEY` and `VALUE`
-    or `KEY` if no value is required.
-    Some keys can appear multiple times
-    (e.g., `-device`, `-netdev`),
-    while other keys can appear at most once.
-    Certain keys, such as `-kernel` and `-initrd`,
-    are not allowed to be set here
-    as they may conflict with the settings of OSDK.
-
-    The field will be evaluated, so it is ok to use environment variables
-    in the arguments (usually for paths or conditional arguments). You can
-    even use this mechanism to read from files by using command replacement
-    `$(cat path/to/your/custom/args/file)`.
+    Use only trusted manifests.
+    OSDK evaluates `args` with Bash only when launching QEMU
+    (`run`, `test`, or `run-prebuilt`),
+    allowing environment variables and command substitution such as
+    `$(cat path/to/your/custom/args/file)` (even inside single quotes).
 
 20. The path to the file where QEMU writes the guest output.
 
@@ -236,7 +233,8 @@ can include any POSIX shell compliant separators.
     If the path is relative,
     it is relative to the manifest's enclosing directory.
 
-22. Special settings for running. Only take effect when running `cargo osdk run`.
+22. Special settings for running.
+    Take effect when running `cargo osdk run` and `cargo osdk run-prebuilt`.
 
     By default, it inherits common options.
 
@@ -283,3 +281,17 @@ following rules:
 
 If the value is still not found, either the default value for the key will be
 used or an error will be thrown.
+
+### QEMU overrides
+
+ - `--qemu-exe` replaces `qemu.path`,
+   and one or more `--qemu-with-daemon` flags replace `qemu.with_daemons`.
+ - Single-value options in `--qemu-args=<ARGS>` replace earlier values (with `-fw_cfg` matched by `name`),
+   while repeatable options (such as `-drive`, `-device`, `-chardev`, `-netdev`, `-object`)
+   and options already repeated in the manifest append in order.
+ - Options within the same `--qemu-args` value are applied together without replacing one another
+   (for example, `--qemu-args="-serial file:kernel.log -serial stdio"`),
+   and CLI `--qemu-args` values are not expanded by Bash.
+ - Do not pass `-kernel`, `-initrd`, or `-append` in `qemu.args` or `--qemu-args`
+   (including as `-machine` / `-M` properties),
+   because OSDK supplies boot inputs itself.

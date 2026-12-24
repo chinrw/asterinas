@@ -2,10 +2,11 @@
 
 //! QEMU process launch and shutdown supervision.
 //!
-//! This module exposes [`BootSource`], [`MonitorConfig`], and [`run`]
+//! This module exposes [`BootSource`], [`EmptyCmdline`], [`MonitorConfig`], and [`run`]
 //! to boot a resolved [`Qemu`] configuration alongside the host daemons
 //! managed by [`crate::daemon`].
-//! Callers in [`crate::bundle`] pass [`BootSource::kernel`] for direct boot
+//! Callers in [`crate::bundle`] and [`crate::commands`] pass
+//! [`BootSource::kernel`] (with [`EmptyCmdline`]) for direct boot
 //! or [`BootSource::Drive`] for a GRUB image,
 //! then interpret the returned [`ExitStatus`] with
 //! [`crate::bundle::check_qemu_exit_status`] or
@@ -42,6 +43,17 @@ const MONITOR_POLL_INTERVAL: Duration = Duration::from_millis(100);
 /// This limit does not apply while the guest runs or QEMU saves coverage data.
 const MONITOR_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Policy for QEMU's `-append` flag when both kernel and init arguments are empty.
+///
+/// Distinguishes an explicit empty command line from omitting `-append`,
+/// which lets QEMU keep any command line configured through `-readconfig`.
+pub(crate) enum EmptyCmdline {
+    /// An explicit `-append "--"` that overrides any `-readconfig` command line.
+    EmitSeparator,
+    /// Omission of `-append` so any `-readconfig` command line stays in effect.
+    OmitAppend,
+}
+
 /// The kernel or boot drive to present to QEMU.
 pub(crate) enum BootSource {
     /// A direct boot via `-kernel`, with optional `-initrd` and `-append`.
@@ -57,12 +69,18 @@ pub(crate) enum BootSource {
 impl BootSource {
     /// Prepares a direct boot with the selected initramfs and guest arguments.
     ///
+    /// See [`EmptyCmdline`] for how empty argument lists are handled.
     /// For a GRUB image, use [`Self::Drive`] instead.
-    pub(crate) fn kernel(kernel: PathBuf, boot: &Boot) -> Self {
+    pub(crate) fn kernel(kernel: PathBuf, boot: &Boot, empty: EmptyCmdline) -> Self {
+        // `BootScheme::finalize` inserts the separator even when both lists are empty.
+        let cmdline = match empty {
+            EmptyCmdline::OmitAppend if boot.kcmdline == ["--"] => None,
+            _ => Some(boot.kcmdline.join(" ")),
+        };
         Self::Kernel {
             kernel,
             initramfs: boot.initramfs.clone(),
-            cmdline: Some(boot.kcmdline.join(" ")),
+            cmdline,
         }
     }
 
