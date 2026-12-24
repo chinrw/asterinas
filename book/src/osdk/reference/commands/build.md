@@ -45,6 +45,7 @@ Command line options are used to override
 or append values in `OSDK.toml`.
 The allowed values for each option can be found
 in the [Manifest Documentation](../manifest.md).
+QEMU options apply only to `run` and `test`; `build` ignores them.
 
 - `--kcmd-args <ARGS>`:
 Command line arguments for the guest kernel

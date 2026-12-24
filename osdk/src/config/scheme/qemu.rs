@@ -2,7 +2,7 @@
 
 //! QEMU configuration, argument expansion, and command-line override merging.
 //!
-//! This module defines [`QemuScheme`], [`Qemu`], and [`DaemonScheme`],
+//! This module defines [`QemuScheme`], [`Qemu`], [`KernelSource`], and [`DaemonScheme`],
 //! feeding resolved settings to [`crate::qemu::run`] and host daemon specs
 //! to [`crate::daemon::DaemonSupervisor`].
 //! For an active launch, start from an inherited [`QemuScheme`],
@@ -82,6 +82,16 @@ impl Default for Qemu {
     }
 }
 
+/// Launch context selecting preflight path checks and forbidden QEMU flags.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum KernelSource {
+    /// A Cargo project kernel, checking explicit QEMU and daemon paths before the build starts.
+    Project,
+    /// A prebuilt kernel file, deferring missing-executable checks to launch
+    /// and rejecting `-daemonize` so OSDK can wait for QEMU to exit.
+    Prebuilt,
+}
+
 impl Qemu {
     /// Splits the finalized QEMU argument string into individual words without running Bash.
     ///
@@ -104,15 +114,18 @@ impl QemuScheme {
     /// Evaluates `self.args` in `work_dir` (see the [module docs](self) for shell-expansion
     /// and boot-option rules), while each `--qemu-args` group is merged verbatim as a unit
     /// so options in the same group do not replace each other.
-    /// Missing or unresolvable paths, invalid or conflicting options, missing `bash`,
+    /// See [`KernelSource`] for `source`-specific path checks and forbidden flags.
+    /// Unresolvable paths, invalid or conflicting options, missing `bash`,
     /// or failed expansion exit OSDK.
-    pub(crate) fn apply_args(&mut self, args: &QemuArgs, work_dir: &Path) {
+    pub(crate) fn apply_args(&mut self, args: &QemuArgs, work_dir: &Path, source: KernelSource) {
         let resolve_fn = |path: &Path| {
             // Following symlinks would change `argv[0]` for programs that
             // select their behavior by the name used to invoke them.
             std::path::absolute(path)
                 .and_then(|path| {
-                    path.metadata()?;
+                    if source == KernelSource::Project {
+                        path.metadata()?;
+                    }
                     Ok(path)
                 })
                 .unwrap_or_else(|err| {
@@ -140,7 +153,7 @@ impl QemuScheme {
             .as_deref()
             .map(|args| eval_args(work_dir, args))
             .unwrap_or_default();
-        self.args = Some(merge_args(&manifest_args, &args.args));
+        self.args = Some(merge_args(&manifest_args, &args.args, source));
     }
 
     /// Fills in unset launch settings from `from`.
@@ -217,8 +230,8 @@ const MULTI_VALUE_OPTIONS: &[&str] = &[
     "-readconfig",
 ];
 
-fn merge_args(manifest: &str, groups: &[String]) -> String {
-    let mut options = parse_options(manifest);
+fn merge_args(manifest: &str, groups: &[String], source: KernelSource) -> String {
+    let mut options = parse_options(manifest, source);
     // Older manifests escaped the JSON delimiters in `-object '{ \"id\": ... }'`.
     // Decode only that extra layer, never quotes in Bash commands or valid JSON.
     for opt in &mut options {
@@ -240,7 +253,7 @@ fn merge_args(manifest: &str, groups: &[String]) -> String {
         }
     }
     for group in groups {
-        let mut extra = parse_options(group);
+        let mut extra = parse_options(group, source);
         // The parser can pair a switch with the positional disk that follows it.
         // Replacing `-nographic` in `-nographic root.img` would drop the disk too.
         extra.retain(|opt| {
@@ -312,13 +325,17 @@ impl QemuArg {
         Some(Cow::Borrowed(name))
     }
 
-    fn check(&self) {
+    fn check(&self, source: KernelSource) {
         let name = self.name().split('=').next().unwrap();
         if matches!(name, "-kernel" | "-initrd" | "-append") {
             error_msg!(
                 "QEMU option `{}` conflicts with the kernel arguments",
                 self.key
             );
+            process::exit(Errno::ParseMetadata as _);
+        }
+        if name == "-daemonize" && source == KernelSource::Prebuilt {
+            error_msg!("QEMU must stay in the foreground");
             process::exit(Errno::ParseMetadata as _);
         }
         if name == "-machine"
@@ -342,7 +359,7 @@ fn split_args(args: &str) -> Vec<String> {
     })
 }
 
-fn parse_options(args: &str) -> Vec<QemuArg> {
+fn parse_options(args: &str, source: KernelSource) -> Vec<QemuArg> {
     let mut words = split_args(args).into_iter().peekable();
     let mut options = Vec::new();
     while let Some(key) = words.next() {
@@ -356,7 +373,7 @@ fn parse_options(args: &str) -> Vec<QemuArg> {
         } else if name.starts_with('-') {
             option.value = words.next_if(|word| !word.starts_with('-'));
         }
-        option.check();
+        option.check(source);
         options.push(option);
     }
     options
@@ -425,9 +442,14 @@ fn eval_args(work_dir: &Path, template: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::KernelSource;
+
     #[test]
     fn recognize_aliases_without_rewriting_argv() {
-        let options = super::parse_options("--no-reboot ---daemonize -display none");
+        let options = super::parse_options(
+            "--no-reboot ---daemonize -display none",
+            KernelSource::Prebuilt,
+        );
         assert_eq!(options[0].name(), "-no-reboot");
         assert_eq!(options[0].key, "--no-reboot");
         assert_eq!(options[1].key, "---daemonize");
@@ -444,7 +466,7 @@ mod tests {
                 "-nic user -nic tap -nic user",
             ),
         ] {
-            let args = super::merge_args(manifest, &[extra.into()]);
+            let args = super::merge_args(manifest, &[extra.into()], KernelSource::Project);
             assert_eq!(args, expected);
         }
     }
@@ -453,24 +475,26 @@ mod tests {
     fn replace_single_values_without_regrouping_devices() {
         let manifest = "-net nic -drive file=a -vga std -device x -fw_cfg name=opt/a,string=old";
         let extra = ["-net none -vga none -fw_cfg name=opt/a,string=new -drive file=b".into()];
-        let args = super::merge_args(manifest, &extra);
-        assert_eq!(
-            super::split_args(&args),
-            [
-                "-drive",
-                "file=a",
-                "-device",
-                "x",
-                "-net",
-                "none",
-                "-vga",
-                "none",
-                "-fw_cfg",
-                "name=opt/a,string=new",
-                "-drive",
-                "file=b"
-            ]
-        );
+        for source in [KernelSource::Project, KernelSource::Prebuilt] {
+            let args = super::merge_args(manifest, &extra, source);
+            assert_eq!(
+                super::split_args(&args),
+                [
+                    "-drive",
+                    "file=a",
+                    "-device",
+                    "x",
+                    "-net",
+                    "none",
+                    "-vga",
+                    "none",
+                    "-fw_cfg",
+                    "name=opt/a,string=new",
+                    "-drive",
+                    "file=b"
+                ]
+            );
+        }
     }
 
     #[test]
@@ -478,6 +502,7 @@ mod tests {
         let args = super::merge_args(
             "-nographic root.img -net nic",
             &["-nographic -net none".into()],
+            KernelSource::Project,
         );
         assert_eq!(args, "-nographic root.img -net none");
     }
@@ -493,11 +518,13 @@ mod tests {
             let manifest = format!("-fw_cfg {old},string=old -fw_cfg name=opt/b,string=keep");
             let value = format!("{new},string=new");
             let extra = [format!("-fw_cfg {value}")];
-            let args = super::merge_args(&manifest, &extra);
-            assert_eq!(
-                super::split_args(&args),
-                ["-fw_cfg", "name=opt/b,string=keep", "-fw_cfg", &value]
-            );
+            for source in [KernelSource::Project, KernelSource::Prebuilt] {
+                let args = super::merge_args(&manifest, &extra, source);
+                assert_eq!(
+                    super::split_args(&args),
+                    ["-fw_cfg", "name=opt/b,string=keep", "-fw_cfg", &value]
+                );
+            }
         }
     }
 
@@ -507,6 +534,7 @@ mod tests {
             let args = super::merge_args(
                 &format!("{slot} old.img -drive file=one.img"),
                 &[format!("{slot} -m -drive file=two.img")],
+                KernelSource::Project,
             );
             assert_eq!(
                 super::split_args(&args),
@@ -528,6 +556,7 @@ mod tests {
         let args = super::merge_args(
             &format!("-enable-kvm -object '{object}'"),
             &["-drive if=none,id=disk -set drive.disk.readonly=on".into()],
+            KernelSource::Project,
         );
         assert_eq!(
             super::split_args(&args),

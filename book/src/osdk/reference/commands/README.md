@@ -9,6 +9,7 @@ Currently, OSDK supports the following subcommands:
 - **new**: Create a new kernel package or library package
 - **build**: Compile the project and its dependencies
 - **run**: Run the kernel with a VMM
+- **run-prebuilt**: Boot a prebuilt kernel file directly with QEMU
 - **test**: Execute kernel mode unit test by starting a VMM
 - **debug**: Debug a remote target via GDB
 - **profile**: Profile a remote GDB debug target to collect stack traces

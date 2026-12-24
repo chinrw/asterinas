@@ -4,15 +4,15 @@ pub mod bin;
 pub mod file;
 pub mod vm_image;
 
-use std::{
-    path::{Path, PathBuf},
-    process::{self, ExitStatus},
-    time::SystemTime,
-};
-
 use bin::{AsterBin, AsterBinType};
 use file::{BundleFile, Initramfs};
+use std::process::{self, ExitStatus};
 use vm_image::{AsterVmImage, AsterVmImageType};
+
+use std::{
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
 
 use crate::{
     config::{
@@ -21,7 +21,7 @@ use crate::{
     },
     error::Errno,
     error_msg,
-    qemu::{self, BootSource},
+    qemu::{self, BootSource, EmptyCmdline},
     util::DirGuard,
 };
 
@@ -282,6 +282,7 @@ impl Bundle {
                 self.path
                     .join(self.manifest.aster_bin.as_ref().unwrap().path()),
                 &action.boot,
+                EmptyCmdline::EmitSeparator,
             ),
             BootMethod::GrubRescueIso => {
                 let vm_image = self.manifest.vm_image.as_ref().unwrap();
@@ -365,14 +366,13 @@ impl Bundle {
 
 #[cfg(test)]
 mod tests {
-    use clap::Parser;
-
     use super::{bin::AsterElfMeta, *};
     use crate::{
         arch::Arch,
         cli::BuildArgs,
         config::{Operation, scheme::Scheme},
     };
+    use clap::Parser;
 
     #[test]
     fn bundle_reuse_depends_on_target_not_qemu_options() {

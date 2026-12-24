@@ -84,7 +84,8 @@ impl BootScheme {
     ///
     /// Call [`Self::apply_args`] first for the active action
     /// so relative `initramfs` paths are resolved.
-    /// Two empty argument lists still produce `["--"]`.
+    /// Two empty argument lists still produce `["--"]`;
+    /// [`crate::qemu::EmptyCmdline`] decides whether QEMU receives `-append "--"`.
     pub fn finalize(self) -> Boot {
         let mut kcmdline = self.kcmd_args;
         kcmdline.push("--".to_owned());
