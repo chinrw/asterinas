@@ -15,8 +15,8 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
-    # Pin typos to 1.39.0 because the version in the main nixpkgs input
-    # reports the `msg_controllen` field of `struct msghdr` as a spelling error.
+    # Pin `typos` to 1.39.0 because the version in the main `nixpkgs` input
+    # flags the `msg_controllen` field of `struct msghdr` as a spelling error.
     nixpkgs-typos.url = "github:NixOS/nixpkgs/c5ae371f1a6a7fd27823bc500d9390b38c05fa55";
     rust-overlay = {
       url = "github:oxalica/rust-overlay";

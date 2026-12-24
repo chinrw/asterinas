@@ -149,7 +149,7 @@ EOF_SOURCES
     fi
 EOF
 
-# Install all OSDK dependent packages
+# Include build dependencies so users can install tools from source.
 RUN apt update \
     && apt install -y --no-install-recommends \
     clang               `# Used by the build script of minicov` \
@@ -158,9 +158,9 @@ RUN apt update \
     grub-efi-amd64 \
     grub2-common \
     libsqlite3-dev      `# used by klint` \
-    libssl-dev          `# Users need these headers for source builds.` \
+    libssl-dev          `# cargo install cargo-udeps needs OpenSSL headers.` \
     mtools              `# used by grub-mkrescue` \
-    pkg-config          `# cargo install cargo-udeps uses this to find OpenSSL.` \
+    pkg-config          `# Build scripts use it to find OpenSSL.` \
     xorriso \
     && apt clean \
     && rm -rf /var/lib/apt/lists/*
@@ -194,13 +194,15 @@ RUN bash -c 'sh <(curl -L https://nixos.org/nix/install) --daemon --yes --no-cha
     && echo 'experimental-features = nix-command flakes' >> /etc/nix/nix.conf
 ENV PATH="/nix/var/nix/profiles/default/bin:${PATH}"
 
-# Install `install-aster-nix-pkg`.
+# Keep the flake and its installer together so downstream Docker images
+# can install packages from the same locked inputs.
 COPY flake.nix flake.lock /usr/local/share/aster-nix/
 COPY tools/dev_env/nix /usr/local/share/aster-nix/tools/dev_env/nix
 COPY --chmod=755 tools/dev_env/install-aster-nix-pkg /usr/local/share/aster-nix/tools/dev_env/install-aster-nix-pkg
 RUN ln -s /usr/local/share/aster-nix/tools/dev_env/install-aster-nix-pkg /usr/local/bin/install-aster-nix-pkg
 
 # Install the host tools, RustSBI, and QEMU from the same flake as the Nix shell.
+# Link every command so Cargo can find subcommands such as `cargo-objcopy`.
 # Run Nix garbage collection (`--gc`) on the last install in this layer.
 # Deleting build dependencies in a later layer would not shrink the Docker image.
 RUN --mount=type=cache,target=/root/.cache/nix <<'EOF'
