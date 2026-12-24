@@ -296,6 +296,29 @@ FN_TEST(canonical_nul_switch_to_noncanonical)
 }
 END_TEST()
 
+FN_TEST(poll_notified_after_switch_to_noncanonical)
+{
+	struct termios t;
+	struct pollfd pfd = { .fd = slave, .events = POLLIN };
+	char buf[16];
+
+	reset_termios(&t);
+	TEST_SUCC(tcsetattr(slave, TCSAFLUSH, &t));
+
+	// Buffer a single unterminated NUL in canonical mode, then observe the
+	// non-readable state via `poll` before switching off `ICANON`.
+	TEST_RES(write(master, "\0", 1), _ret == 1);
+	TEST_RES(poll(&pfd, 1, 0), _ret == 0);
+
+	t.c_lflag &= ~ICANON;
+	TEST_SUCC(tcsetattr(slave, TCSANOW, &t));
+
+	TEST_RES(poll_in(slave), _ret == 1);
+	TEST_RES(read(slave, buf, sizeof(buf)), _ret == 1 && buf[0] == '\0');
+	TEST_ERRNO(read(slave, buf, sizeof(buf)), EAGAIN);
+}
+END_TEST()
+
 FN_SETUP(cleanup)
 {
 	CHECK(close(slave));

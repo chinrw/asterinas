@@ -156,6 +156,24 @@ impl<D: TtyDriver> Tty<D> {
         Ok(len)
     }
 
+    fn update_termios<F>(&self, update_fn: F)
+    where
+        F: FnOnce(&mut LineDiscipline),
+    {
+        let flushed = {
+            let mut ldisc = self.ldisc.lock();
+            let old_len = ldisc.buffer_len();
+            update_fn(&mut ldisc);
+            ldisc.buffer_len() > old_len
+        };
+
+        // Notify after releasing `self.ldisc` so observers do not run under
+        // the line-discipline IRQ-disabled spin lock.
+        if flushed {
+            self.pollee.notify(IoEvents::IN | IoEvents::RDNORM);
+        }
+    }
+
     fn check_io_events(&self) -> IoEvents {
         let mut events = IoEvents::empty();
 
@@ -246,16 +264,18 @@ impl<D: TtyDriver> Tty<D> {
             cmd @ SetTermios => {
                 let termios = cmd.read()?;
 
-                let mut ldisc = self.ldisc.lock();
-                self.driver().on_termios_change(ldisc.termios(), &termios);
-                ldisc.set_termios(termios);
+                self.update_termios(|ldisc| {
+                    self.driver().on_termios_change(ldisc.termios(), &termios);
+                    ldisc.set_termios(termios);
+                });
             }
             cmd @ SetTermios2 => {
                 let termios2 = cmd.read()?;
 
-                let mut ldisc = self.ldisc.lock();
-                self.driver().on_termios_change(ldisc.termios(), &termios2);
-                ldisc.set_termios2(termios2);
+                self.update_termios(|ldisc| {
+                    self.driver().on_termios_change(ldisc.termios(), &termios2);
+                    ldisc.set_termios2(termios2);
+                });
             }
             cmd @ SetTermiosWait => {
                 let termios = cmd.read()?;
@@ -266,17 +286,19 @@ impl<D: TtyDriver> Tty<D> {
                 //    it. See
                 //    <https://elixir.bootlin.com/linux/v5.10.247/source/drivers/tty/pty.c#L137-L148>.
                 //  - We don't currently have an output buffer for other TTYs.
-                let mut ldisc = self.ldisc.lock();
-                self.driver().on_termios_change(ldisc.termios(), &termios);
-                ldisc.set_termios(termios);
+                self.update_termios(|ldisc| {
+                    self.driver().on_termios_change(ldisc.termios(), &termios);
+                    ldisc.set_termios(termios);
+                });
             }
             cmd @ SetTermios2Wait => {
                 let termios2 = cmd.read()?;
 
                 // TODO: If applicable, wait for the output buffer to drain. (See comments above.)
-                let mut ldisc = self.ldisc.lock();
-                self.driver().on_termios_change(ldisc.termios(), &termios2);
-                ldisc.set_termios2(termios2);
+                self.update_termios(|ldisc| {
+                    self.driver().on_termios_change(ldisc.termios(), &termios2);
+                    ldisc.set_termios2(termios2);
+                });
             }
             cmd @ SetTermiosFlush => {
                 let termios = cmd.read()?;
