@@ -318,6 +318,26 @@ mod tests {
         assert!(!process_exists(child_pid));
     }
 
+    #[test]
+    fn failed_group_leader_does_not_leave_a_worker() {
+        let signal_guard = SignalGuard::install().unwrap();
+        let work_dir = tempdir().unwrap();
+        let daemons = [shell_daemon(
+            "trap '' TERM; sleep 30 & echo $! > worker.pid; exit 1",
+        )];
+        let result = DaemonSupervisor::start(&daemons, work_dir.path(), &signal_guard);
+        assert!(matches!(result, Err(Errno::ExecuteCommand)));
+        let pid = fs::read_to_string(work_dir.path().join("worker.pid")).unwrap();
+        let pid = pid.trim().parse().unwrap();
+        for _ in 0..20 {
+            if !process_exists(pid) {
+                return;
+            }
+            std::thread::sleep(POLL_INTERVAL);
+        }
+        panic!("worker {pid} survived the daemon");
+    }
+
     fn process_exists(pid: i32) -> bool {
         let path = format!("/proc/{pid}/stat");
         let Ok(stat) = fs::read_to_string(path) else {
