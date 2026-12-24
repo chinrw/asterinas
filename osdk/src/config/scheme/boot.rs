@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 
+use std::path::{Path, PathBuf};
+
 use clap::ValueEnum;
 
-use std::path::PathBuf;
+use crate::{cli::BootArgs, config::unix_args, util};
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct BootScheme {
@@ -58,6 +60,31 @@ impl BootScheme {
         }
     }
 
+    /// Applies command-line overrides and resolves the selected initramfs path.
+    ///
+    /// Each `--kcmd-args` entry replaces a single inherited `KEY=VALUE` for the same key,
+    /// or appends if that key already appears multiple times in `self.kcmd_args`;
+    /// each `--init-args` value is split on ASCII spaces and appended.
+    /// An inherited `initramfs` path resolves relative to `work_dir`,
+    /// whereas `args.initramfs` resolves relative to the caller's current directory.
+    /// Exits OSDK if the selected initramfs is not a readable regular file.
+    pub(crate) fn apply_args(&mut self, args: &BootArgs, work_dir: &Path) {
+        unix_args::apply_kv_array(&mut self.kcmd_args, &args.kcmd_args, "=", &[]);
+        for arg in &args.init_args {
+            self.init_args.extend(arg.split(' ').map(str::to_owned));
+        }
+        self.initramfs = args
+            .initramfs
+            .clone()
+            .or_else(|| self.initramfs.as_ref().map(|path| work_dir.join(path)))
+            .map(|path| util::resolve_readable_file(&path));
+    }
+
+    /// Builds finalized [`Boot`] settings with `--` separating kernel and init arguments.
+    ///
+    /// Call [`Self::apply_args`] first for the active action
+    /// so relative `initramfs` paths are resolved.
+    /// Two empty argument lists still produce `["--"]`.
     pub fn finalize(self) -> Boot {
         let mut kcmdline = self.kcmd_args;
         kcmdline.push("--".to_owned());
