@@ -115,6 +115,7 @@ In this step, we need to create several files that are essential for running and
 #### Running Scripts
 
 Typically, two scripts are required for each benchmark job: `run.sh` and `host.sh` (for host-guest jobs). These scripts are responsible for executing the benchmark within the guest VM and handling host-side operations, respectively.
+`host.sh` should not kill QEMU itself; `bench_linux_and_aster.sh` stops the guest VM when `host.sh` exits.
 
 Below are the contents of each script for a sample `iperf3` benchmark:
 
