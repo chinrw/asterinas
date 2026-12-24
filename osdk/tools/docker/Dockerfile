@@ -158,9 +158,9 @@ RUN apt update \
     grub-efi-amd64 \
     grub2-common \
     libsqlite3-dev      `# used by klint` \
-    libssl-dev          `# Downstream projects need these headers to build against OpenSSL.` \
+    libssl-dev          `# Users need these headers for source builds.` \
     mtools              `# used by grub-mkrescue` \
-    pkg-config          `# Build scripts use this to find OpenSSL and SQLite.` \
+    pkg-config          `# cargo install cargo-udeps uses this to find OpenSSL.` \
     xorriso \
     && apt clean \
     && rm -rf /var/lib/apt/lists/*
