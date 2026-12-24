@@ -34,15 +34,17 @@ the definitions that the Docker image installs with `make install_host_pkgs`.
 
 ### Shared development tools
 
-The OSDK image and the development shell take `cargo-binutils`, `cargo-expand`,
-`cargo-udeps`, `lychee`, `mdbook`, and `mdbook-mermaid` from the main `nixpkgs` input.
-The flake exports each tool separately, so adding it to one environment
-does not install it in the other.
+The main `nixpkgs` input sets the versions of `cargo-binutils`, `cargo-expand`,
+`cargo-udeps`, `lychee`, `mdbook`, and `mdbook-mermaid`.
+The development shell uses these packages directly, while the OSDK image uses the flake outputs.
+Overriding only a flake output changes the Docker image but not the shell.
 
 Both environments pin `typos` to 1.39.0 through a separate `nixpkgs-typos` input.
 The version in the main input flags the valid field name `msg_controllen` as a spelling error.
 To update `typos`, change the `nixpkgs-typos` revision in [`flake.nix`](../../../flake.nix),
 run `nix flake update nixpkgs-typos`, and rebuild the Docker images.
+If you pin another tool separately, pass its flake output to [`devshell.nix`](devshell.nix)
+as `flake.nix` does for `typos`.
 
 ### Rust and boot tools
 
@@ -107,7 +109,7 @@ It does not change `PATH`, so the OSDK Dockerfile links each command into `/usr/
 
 The installer creates a named garbage collection root for each package under `/nix/var/nix/gcroots/`.
 The optional `--gc` collects unused paths across the entire Nix store.
-The OSDK Dockerfile runs it on the last install so build dependencies stay out of the layer.
+The OSDK Dockerfile runs it on the last install to remove unused paths before Docker saves the layer.
 
 The [prebuilt Nix packages Docker image](../docker/prebuilt-nix-packages/Dockerfile)
 pins the locked `nixpkgs` source at `/nix/var/nix/gcroots/aster-nixpkgs`

@@ -149,7 +149,7 @@ EOF_SOURCES
     fi
 EOF
 
-# Include build dependencies so users can install tools from source.
+# Install OSDK dependencies and let users build tools from source.
 RUN apt update \
     && apt install -y --no-install-recommends \
     clang               `# Used by the build script of minicov` \
