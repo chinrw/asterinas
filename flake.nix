@@ -55,20 +55,12 @@
       );
 
       devShells = forAllSystems (pkgs: {
-        default = pkgs.callPackage ./tools/dev_env/nix/devshell.nix {
-          inherit (self.packages.${pkgs.stdenv.hostPlatform.system}) typos;
-        };
+        default = pkgs.lib.callPackageWith (
+          pkgs // self.packages.${pkgs.stdenv.hostPlatform.system}
+        ) ./tools/dev_env/nix/devshell.nix { };
       });
 
       packages = forAllSystems (pkgs: {
-        inherit (pkgs)
-          cargo-binutils
-          cargo-expand
-          cargo-udeps
-          lychee
-          mdbook
-          mdbook-mermaid
-          ;
         typos = nixpkgs-typos.legacyPackages.${pkgs.stdenv.hostPlatform.system}.typos;
 
         qemu = pkgs.asterinas-qemu;
@@ -79,5 +71,7 @@
 
         gvisor-syscall-tests = pkgs.pkgsCross.gnu64.callPackage ./test/initramfs/nix/conformance/gvisor { };
       });
+
+      legacyPackages = forAllSystems (pkgs: pkgs);
     };
 }

@@ -34,17 +34,22 @@ the definitions that the Docker image installs with `make install_host_pkgs`.
 
 ### Shared development tools
 
+Docker and the development shell choose their tools independently.
+By default, both use the locked `nixpkgs` with the project overlay.
+[`flake.nix`](../../../flake.nix) exposes these defaults as `legacyPackages`
+so Docker can build tools by name.
+An entry in `packages` overrides the default for both `nix build`
+and the matching argument to [`devshell.nix`](devshell.nix).
+
 The main `nixpkgs` input sets the versions of `cargo-binutils`, `cargo-expand`,
 `cargo-udeps`, `lychee`, `mdbook`, and `mdbook-mermaid`.
-The development shell uses these packages directly, while the OSDK image uses the flake outputs.
-Overriding only a flake output changes the Docker image but not the shell.
+To pin one of them separately, add an entry under its name in `packages`.
+Remove the entry to follow the main input again.
 
 Both environments pin `typos` to 1.39.0 through a separate `nixpkgs-typos` input.
 The version in the main input flags the valid field name `msg_controllen` as a spelling error.
 To update `typos`, change the `nixpkgs-typos` revision in [`flake.nix`](../../../flake.nix),
 run `nix flake update nixpkgs-typos`, and rebuild the Docker images.
-If you pin another tool separately, pass its flake output to [`devshell.nix`](devshell.nix)
-as `flake.nix` does for `typos`.
 
 ### Rust and boot tools
 
@@ -102,7 +107,8 @@ and copies the flake to `/usr/local/share/aster-nix`.
 The installer uses that copy, not a mounted checkout.
 Packages that require files outside the copied source tree are unavailable.
 
-In `install-aster-nix-pkg [--gc] <package> <dest>`, use the flake output name for `<package>`.
+In `install-aster-nix-pkg [--gc] <package> <dest>`,
+use the same package name as in `nix build .#<package>`.
 For example, `cargo-binutils` provides both `cargo-objcopy` and `rust-objcopy`.
 The installer replaces any file or symlink at `<dest>` with a link to the package.
 It does not change `PATH`, so the OSDK Dockerfile links each command into `/usr/local/bin`.

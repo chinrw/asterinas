@@ -100,3 +100,24 @@ jobs:
           echo "OSDK_SIZE $(uname -m) $base $before $head $after"
           printf 'OSDK on %s: %s bytes (%s) to %s bytes (%s)\n' \
             "$(uname -m)" "$before" "$base" "$after" "$head" >> "$GITHUB_STEP_SUMMARY"
+      - name: Override only the lychee package in a temporary flake
+        run: |
+          tmp=$(mktemp -d)
+          pinlog=$(mktemp)
+          git archive HEAD | tar -x -C "$tmp"
+          cd "$tmp"
+          # Reuse a different lychee version from an already locked input.
+          sed -i '/^        typos = /a\        lychee = nixpkgs-typos.legacyPackages.${pkgs.stdenv.hostPlatform.system}.lychee;' flake.nix
+          if [[ '${{ matrix.env }}' == shell ]]; then
+            nix develop --accept-flake-config --no-update-lock-file --ignore-environment --keep HOME \
+              --command bash -ec 'lychee --version; realpath "$(command -v lychee)"' > "$pinlog"
+          else
+            docker run --rm -v "$PWD/flake.nix:/usr/local/share/aster-nix/flake.nix:ro" \
+              asterinas/osdk-dev:probe bash -ec '
+                install-aster-nix-pkg lychee /usr/local/lychee
+                lychee --version
+                realpath "$(command -v lychee)"
+              ' > "$pinlog"
+          fi
+          grep -Fx 'lychee 0.21.0' "$pinlog"
+          echo "PIN_PASS $(tail -1 "$pinlog")"
