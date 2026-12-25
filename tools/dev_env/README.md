@@ -12,5 +12,6 @@ The Docker images build on `asterinas/osdk-dev`.
 That image also serves other OSDK-based kernels,
 so its configuration stays in [osdk/tools/docker](../../osdk/tools/docker/README.md).
 
-Both environments share the QEMU and RustSBI packages from the Nix flake.
+Both environments share QEMU, RustSBI, the vDSO files,
+and common host tools (such as `cargo-binutils`, `mdbook`, and `typos`) from the Nix flake.
 When you bump GRUB or edk2 in a Dockerfile, bump the matching Nix package as well.
