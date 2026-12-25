@@ -15,7 +15,8 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
-    # Match typos 1.39.0 from osdk/tools/docker/Dockerfile.
+    # Pin `typos` to 1.39.0 because the newer version in `nixpkgs` reports
+    # false positives on valid repo identifiers (such as `msg_controllen` and `CMO`).
     nixpkgs-typos.url = "github:NixOS/nixpkgs/c5ae371f1a6a7fd27823bc500d9390b38c05fa55";
     rust-overlay = {
       url = "github:oxalica/rust-overlay";
@@ -35,17 +36,14 @@
         "x86_64-linux"
         "aarch64-linux"
       ];
-      forAllSystems =
-        f:
-        nixpkgs.lib.genAttrs systems (
-          system:
-          f (
-            import nixpkgs {
-              inherit system;
-              overlays = [ self.overlays.default ];
-            }
-          )
-        );
+      pkgsFor = nixpkgs.lib.genAttrs systems (
+        system:
+        import nixpkgs {
+          inherit system;
+          overlays = [ self.overlays.default ];
+        }
+      );
+      forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f pkgsFor.${system});
     in
     {
       # rust-overlay is composed in so the overlay is usable on its own.
@@ -53,13 +51,17 @@
         import ./tools/dev_env/nix/overlay.nix
       );
 
+      # Match `nix build`'s `packages`-before-`legacyPackages` lookup so pinning a
+      # tool in `packages` updates both the OSDK image and the dev shell.
       devShells = forAllSystems (pkgs: {
-        default = pkgs.callPackage ./tools/dev_env/nix/devshell.nix {
-          typos = nixpkgs-typos.legacyPackages.${pkgs.stdenv.hostPlatform.system}.typos;
-        };
+        default = pkgs.lib.callPackageWith (
+          pkgs // self.packages.${pkgs.stdenv.hostPlatform.system}
+        ) ./tools/dev_env/nix/devshell.nix { };
       });
 
       packages = forAllSystems (pkgs: {
+        typos = nixpkgs-typos.legacyPackages.${pkgs.stdenv.hostPlatform.system}.typos;
+
         qemu = pkgs.asterinas-qemu;
         grub = pkgs.asterinas-grub;
         ovmf = pkgs.asterinas-ovmf;
@@ -68,5 +70,9 @@
 
         gvisor-syscall-tests = pkgs.pkgsCross.gnu64.callPackage ./test/initramfs/nix/conformance/gvisor { };
       });
+
+      # Expose the overlaid nixpkgs so `nix build .#<tool>` (used by the OSDK image)
+      # can resolve unpinned tools by name.
+      legacyPackages = pkgsFor;
     };
 }

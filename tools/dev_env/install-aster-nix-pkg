@@ -14,8 +14,8 @@ Usage:
   install-aster-nix-pkg [-h | --help]
 
 Arguments:
-  <package>   Package output name defined under tools/dev_env/nix (e.g., qemu, vdso).
-  <dest>      Destination path linked to the installed package.
+  <package>   Flake package name for 'nix build .#<package>' (e.g., qemu, cargo-binutils).
+  <dest>      Link to create, replacing any existing file or symlink.
 
 Options:
   --gc        Run 'nix-store --gc' after installing the package.
