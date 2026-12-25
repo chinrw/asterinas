@@ -7,8 +7,9 @@ If you only want to use the shell, read
 ## File organization
 
 - The root [`flake.nix`](../../../flake.nix) declares the inputs
-  and exports the development shells, host tools, boot-stack packages, and vDSO files
-  for `x86_64-linux` and `aarch64-linux`.
+  and exports the development shells, custom and pinned packages
+  (such as the boot stack, vDSO files, and `typos`),
+  and the overlaid `nixpkgs` (`legacyPackages`) for `x86_64-linux` and `aarch64-linux`.
 - [`overlay.nix`](overlay.nix) assembles the Rust toolchain, the vDSO source,
   and the project-specific packages into a nixpkgs overlay.
 - [`devshell.nix`](devshell.nix) selects the host tools
@@ -43,13 +44,16 @@ and the matching argument to [`devshell.nix`](devshell.nix).
 
 The main `nixpkgs` input sets the versions of `cargo-binutils`, `cargo-expand`,
 `cargo-udeps`, `lychee`, `mdbook`, and `mdbook-mermaid`.
-To pin one of them separately, add an entry under its name in `packages`.
-Remove the entry to follow the main input again.
+To pin one of them separately, add an entry under the same package name in `packages`
+and rebuild the Docker images.
+Remove the entry and rebuild the images to follow the main input again.
 
 Both environments pin `typos` to 1.39.0 through a separate `nixpkgs-typos` input.
 The version in the main input flags the valid field name `msg_controllen` as a spelling error.
 To update `typos`, change the `nixpkgs-typos` revision in [`flake.nix`](../../../flake.nix),
 run `nix flake update nixpkgs-typos`, and rebuild the Docker images.
+Once the main input no longer reports that false positive,
+remove `nixpkgs-typos` and `packages.typos` to follow it again.
 
 ### Rust and boot tools
 

@@ -158,9 +158,9 @@ RUN apt update \
     grub-efi-amd64 \
     grub2-common \
     libsqlite3-dev      `# used by klint` \
-    libssl-dev          `# cargo install cargo-udeps needs OpenSSL headers.` \
+    libssl-dev          `# OpenSSL headers for source builds (e.g., cargo install cargo-udeps)` \
     mtools              `# used by grub-mkrescue` \
-    pkg-config          `# Build scripts use it to find OpenSSL.` \
+    pkg-config          `# Used by build scripts to find OpenSSL` \
     xorriso \
     && apt clean \
     && rm -rf /var/lib/apt/lists/*
@@ -202,7 +202,8 @@ COPY --chmod=755 tools/dev_env/install-aster-nix-pkg /usr/local/share/aster-nix/
 RUN ln -s /usr/local/share/aster-nix/tools/dev_env/install-aster-nix-pkg /usr/local/bin/install-aster-nix-pkg
 
 # Install the host tools, RustSBI, and QEMU from the same flake as the Nix shell.
-# Link every command so Cargo can find subcommands such as `cargo-objcopy`.
+# Link each package's binaries into `/usr/local/bin` so direct commands
+# and Cargo subcommands (such as `cargo-objcopy`) are on `PATH`.
 # Run Nix garbage collection (`--gc`) on the last install in this layer.
 # Deleting build dependencies in a later layer would not shrink the Docker image.
 RUN --mount=type=cache,target=/root/.cache/nix <<'EOF'

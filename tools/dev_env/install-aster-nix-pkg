@@ -15,7 +15,7 @@ Usage:
   install-aster-nix-pkg [-h | --help]
 
 Arguments:
-  <package>   Flake output name, e.g., cargo-binutils for cargo-objcopy.
+  <package>   Package name for 'nix build .#<package>', e.g., cargo-binutils.
   <dest>      The package symlink replaces any file or symlink at this path.
 
 Options:

@@ -1,8 +1,8 @@
 # Development environments
 
 Use Docker or the Nix development shell to work on Asterinas.
-Both environments get QEMU, RustSBI, Cargo subcommands, documentation tools
-and `typos` from the same Nix flake.
+Both environments get QEMU, RustSBI, the vDSO files, and shared host tools
+(such as `cargo-binutils`, `mdbook`, and `typos`) from the same Nix flake.
 
 - See [`docker/`](docker/) to build and publish the development images.
 - See [`nix/`](nix/) to maintain the shell and update shared packages.

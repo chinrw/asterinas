@@ -36,17 +36,14 @@
         "x86_64-linux"
         "aarch64-linux"
       ];
-      forAllSystems =
-        f:
-        nixpkgs.lib.genAttrs systems (
-          system:
-          f (
-            import nixpkgs {
-              inherit system;
-              overlays = [ self.overlays.default ];
-            }
-          )
-        );
+      pkgsFor = nixpkgs.lib.genAttrs systems (
+        system:
+        import nixpkgs {
+          inherit system;
+          overlays = [ self.overlays.default ];
+        }
+      );
+      forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f pkgsFor.${system});
     in
     {
       # rust-overlay is composed in so the overlay is usable on its own.
@@ -54,6 +51,7 @@
         import ./tools/dev_env/nix/overlay.nix
       );
 
+      # Let pinned packages take precedence over the main nixpkgs in the dev shell.
       devShells = forAllSystems (pkgs: {
         default = pkgs.lib.callPackageWith (
           pkgs // self.packages.${pkgs.stdenv.hostPlatform.system}
@@ -72,6 +70,7 @@
         gvisor-syscall-tests = pkgs.pkgsCross.gnu64.callPackage ./test/initramfs/nix/conformance/gvisor { };
       });
 
-      legacyPackages = forAllSystems (pkgs: pkgs);
+      # Expose the overlaid nixpkgs so Docker can build unpinned tools by name.
+      legacyPackages = pkgsFor;
     };
 }
