@@ -1590,7 +1590,7 @@ impl Inode for RamInode {
                 if offset >= file_size {
                     return Ok(());
                 }
-                let end = file_size.min(offset + len);
+                let end = file_size.min(offset.saturating_add(len));
                 let aligned_offset = offset.align_up(PAGE_SIZE);
                 let aligned_end = end.align_down(PAGE_SIZE);
 
