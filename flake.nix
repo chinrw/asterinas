@@ -15,8 +15,8 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
-    # Pin `typos` to 1.39.0 because the version in the main `nixpkgs` input
-    # flags the `msg_controllen` field of `struct msghdr` as a spelling error.
+    # Pin `typos` to 1.39.0 because the newer version in `nixpkgs` reports
+    # false positives on valid repo identifiers (such as `msg_controllen` and `CMO`).
     nixpkgs-typos.url = "github:NixOS/nixpkgs/c5ae371f1a6a7fd27823bc500d9390b38c05fa55";
     rust-overlay = {
       url = "github:oxalica/rust-overlay";
@@ -51,7 +51,8 @@
         import ./tools/dev_env/nix/overlay.nix
       );
 
-      # Let pinned packages take precedence over the main nixpkgs in the dev shell.
+      # Match `nix build`'s `packages`-before-`legacyPackages` lookup so pinning a
+      # tool in `packages` updates both the OSDK image and the dev shell.
       devShells = forAllSystems (pkgs: {
         default = pkgs.lib.callPackageWith (
           pkgs // self.packages.${pkgs.stdenv.hostPlatform.system}
@@ -70,7 +71,8 @@
         gvisor-syscall-tests = pkgs.pkgsCross.gnu64.callPackage ./test/initramfs/nix/conformance/gvisor { };
       });
 
-      # Expose the overlaid nixpkgs so Docker can build unpinned tools by name.
+      # Expose the overlaid nixpkgs so `nix build .#<tool>` (used by the OSDK image)
+      # can resolve unpinned tools by name.
       legacyPackages = pkgsFor;
     };
 }

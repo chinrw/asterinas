@@ -1,17 +1,17 @@
 # Development environments
 
-Use Docker or the Nix development shell to work on Asterinas.
-Both environments get QEMU, RustSBI, the vDSO files, and shared host tools
-(such as `cargo-binutils`, `mdbook`, and `typos`) from the same Nix flake.
+This directory contains the Docker and Nix configurations for Asterinas development.
 
-- See [`docker/`](docker/) to build and publish the development images.
-- See [`nix/`](nix/) to maintain the shell and update shared packages.
-- Use [`install-aster-nix-pkg`](install-aster-nix-pkg) inside a development container
-  to install a package from the image's copy of the flake.
+- [`docker/`](docker/) holds the Dockerfiles of the development images,
+  with a README on building and publishing them.
+- [`nix/`](nix/) holds the Nix development shell and its packages,
+  with a README on maintaining them.
+- [`install-aster-nix-pkg`](install-aster-nix-pkg) installs packages from the Nix flake.
 
 The Docker images build on `asterinas/osdk-dev`.
 That image also serves other OSDK-based kernels,
 so its configuration stays in [osdk/tools/docker](../../osdk/tools/docker/README.md).
 
-Docker and Nix still pin GRUB and edk2 separately.
-When you update either in a Dockerfile, update the matching Nix package as well.
+Both environments share QEMU, RustSBI, the vDSO files,
+and common host tools (such as `cargo-binutils`, `mdbook`, and `typos`) from the Nix flake.
+When you bump GRUB or edk2 in a Dockerfile, bump the matching Nix package as well.

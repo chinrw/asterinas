@@ -149,7 +149,7 @@ EOF_SOURCES
     fi
 EOF
 
-# Install OSDK dependencies and let users build tools from source.
+# Install all OSDK dependent packages
 RUN apt update \
     && apt install -y --no-install-recommends \
     clang               `# Used by the build script of minicov` \
@@ -160,7 +160,7 @@ RUN apt update \
     libsqlite3-dev      `# used by klint` \
     libssl-dev          `# OpenSSL headers for source builds (e.g., cargo install cargo-udeps)` \
     mtools              `# used by grub-mkrescue` \
-    pkg-config          `# Used by build scripts to find OpenSSL` \
+    pkg-config          `# used by build scripts to find OpenSSL` \
     xorriso \
     && apt clean \
     && rm -rf /var/lib/apt/lists/*
@@ -194,18 +194,18 @@ RUN bash -c 'sh <(curl -L https://nixos.org/nix/install) --daemon --yes --no-cha
     && echo 'experimental-features = nix-command flakes' >> /etc/nix/nix.conf
 ENV PATH="/nix/var/nix/profiles/default/bin:${PATH}"
 
-# Keep the flake and its installer together so downstream Docker images
-# can install packages from the same locked inputs.
+# Install `install-aster-nix-pkg`.
 COPY flake.nix flake.lock /usr/local/share/aster-nix/
 COPY tools/dev_env/nix /usr/local/share/aster-nix/tools/dev_env/nix
 COPY --chmod=755 tools/dev_env/install-aster-nix-pkg /usr/local/share/aster-nix/tools/dev_env/install-aster-nix-pkg
 RUN ln -s /usr/local/share/aster-nix/tools/dev_env/install-aster-nix-pkg /usr/local/bin/install-aster-nix-pkg
 
-# Install the host tools, RustSBI, and QEMU from the same flake as the Nix shell.
-# Link each package's binaries into `/usr/local/bin` so direct commands
-# and Cargo subcommands (such as `cargo-objcopy`) are on `PATH`.
-# Run Nix garbage collection (`--gc`) on the last install in this layer.
-# Deleting build dependencies in a later layer would not shrink the Docker image.
+# Install the shared host tools, RustSBI, and QEMU from the flake.
+# Symlink each tool's `bin/*` entries into `/usr/local/bin` so multi-binary
+# packages (e.g., `cargo-objcopy`, `rust-objcopy`) are on `PATH`;
+# `cp --symbolic-link` fails the build on name collisions or an empty `bin/`.
+# Run `--gc` on the last install in this layer because a later layer cannot
+# reclaim build dependencies already committed here.
 RUN --mount=type=cache,target=/root/.cache/nix <<'EOF'
 set -eu
 for tool in cargo-binutils cargo-expand cargo-udeps lychee mdbook mdbook-mermaid typos; do
