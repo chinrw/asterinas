@@ -5,13 +5,16 @@
 use crate::{
     arch::mm::__memcpy_fallible,
     io::io_mem::util::{copy_from_mmio_val, copy_to_mmio_val, for_aligned_chunks, memset_mmio_val},
-    mm::PodOnce,
+    mm::{PodOnce, io},
 };
 
 /// Reads from a pointer with a non-tearing memory load.
 ///
 /// This function is semantically equivalent to `core::ptr::read_volatile`
 /// but is manually implemented with a single memory load instruction.
+///
+/// This function will not compile if `T` cannot be read with a single
+/// non-tearing memory load on the current architecture.
 ///
 /// # Safety
 ///
@@ -26,6 +29,7 @@ use crate::{
 /// by decoding the faulting CPU instruction.
 /// As such, the kernel must be compiled to emit simple load/store CPU instructions.
 pub(crate) unsafe fn read_once<T: PodOnce>(ptr: *const T) -> T {
+    const { assert!(io::is_non_tearing::<T>()) };
     // TODO: Use arch-specific single-instruction load for ARM.
     // For detail, see https://github.com/asterinas/asterinas/issues/2948.
     // SAFETY: The caller upholds the preconditions of `read_volatile`.
@@ -33,6 +37,9 @@ pub(crate) unsafe fn read_once<T: PodOnce>(ptr: *const T) -> T {
 }
 
 /// Writes to a pointer with a non-tearing memory store.
+///
+/// This function will not compile if `T` cannot be written with a single
+/// non-tearing memory store on the current architecture.
 ///
 /// # Safety
 ///
@@ -42,6 +49,7 @@ pub(crate) unsafe fn read_once<T: PodOnce>(ptr: *const T) -> T {
 ///
 /// Refer to the "Guarantee" section of [`read_once`].
 pub(crate) unsafe fn write_once<T: PodOnce>(ptr: *mut T, val: T) {
+    const { assert!(io::is_non_tearing::<T>()) };
     // TODO: Use arch-specific single-instruction store for ARM.
     // For detail, see https://github.com/asterinas/asterinas/issues/2948.
     // SAFETY: The caller upholds the preconditions of `write_volatile`.

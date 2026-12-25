@@ -24,7 +24,7 @@ use crate::{
     mm::{
         Fallible, Infallible, PAGE_SIZE, PodOnce, VmIo, VmIoFill, VmIoOnce, VmReader, VmWriter,
         io::{
-            Io,
+            self, Io,
             copy::{memcpy, memset},
         },
         kspace::kvirt_area::KVirtArea,
@@ -184,6 +184,7 @@ impl IoMem<Sensitive> {
     /// not cause any out-of-bounds access, and does not cause unsound side
     /// effects (e.g., corrupting the kernel memory).
     pub(crate) unsafe fn read_once<T: PodOnce>(&self, offset: usize) -> T {
+        const { assert!(io::is_non_tearing::<T>()) };
         debug_assert!(offset + size_of::<T>() <= self.limit);
         let ptr = (self.kvirt_area.deref().start() + self.offset + offset) as *const T;
         // SAFETY: The safety of the read operation's semantics is upheld by the caller.
@@ -203,6 +204,7 @@ impl IoMem<Sensitive> {
     /// not cause any out-of-bounds access, and does not cause unsound side
     /// effects (e.g., corrupting the kernel memory).
     pub(crate) unsafe fn write_once<T: PodOnce>(&self, offset: usize, value: &T) {
+        const { assert!(io::is_non_tearing::<T>()) };
         debug_assert!(offset + size_of::<T>() <= self.limit);
         let ptr = (self.kvirt_area.deref().start() + self.offset + offset) as *mut T;
         // SAFETY: The safety of the write operation's semantics is upheld by the caller.
@@ -283,6 +285,7 @@ impl IoMem<Insensitive> {
 
 impl VmIoOnce for IoMem<Insensitive> {
     fn read_once<T: PodOnce>(&self, offset: usize) -> Result<T> {
+        const { assert!(io::is_non_tearing::<T>()) };
         self.check_range(offset, size_of::<T>())?;
         let ptr = (self.base() + offset) as *const T;
         if !ptr.is_aligned() {
@@ -295,6 +298,7 @@ impl VmIoOnce for IoMem<Insensitive> {
     }
 
     fn write_once<T: PodOnce>(&self, offset: usize, value: &T) -> Result<()> {
+        const { assert!(io::is_non_tearing::<T>()) };
         self.check_range(offset, size_of::<T>())?;
         let ptr = (self.base() + offset) as *mut T;
         if !ptr.is_aligned() {
@@ -439,6 +443,7 @@ impl<SecuritySensitivity> Drop for IoMem<SecuritySensitivity> {
 mod test {
     use crate::{
         arch::io::io_mem::{copy_from_mmio, copy_to_mmio, read_once, write_once},
+        mm::{PodOnce, io},
         prelude::ktest,
     };
 
@@ -493,6 +498,100 @@ mod test {
             write_once(&mut data[0], 0x11u8);
             assert_eq!(data[0], 0x11);
             assert_eq!(data[1], 0xBB);
+        }
+    }
+
+    #[ktest]
+    fn pod_once_non_tearing_sizes() {
+        #[repr(C)]
+        #[derive(Clone, Copy, Pod)]
+        struct ZeroSized;
+        impl PodOnce for ZeroSized {}
+
+        #[repr(C)]
+        #[derive(Clone, Copy, Pod)]
+        struct Bytes3([u8; 3]);
+        impl PodOnce for Bytes3 {}
+
+        #[repr(C)]
+        #[derive(Clone, Copy, Pod)]
+        struct Bytes5([u8; 5]);
+        impl PodOnce for Bytes5 {}
+
+        #[repr(C)]
+        #[derive(Clone, Copy, Pod)]
+        struct Bytes6([u8; 6]);
+        impl PodOnce for Bytes6 {}
+
+        #[repr(C)]
+        #[derive(Clone, Copy, Pod)]
+        struct Bytes7([u8; 7]);
+        impl PodOnce for Bytes7 {}
+
+        #[repr(C)]
+        #[derive(Clone, Copy, Pod)]
+        struct Bytes16([u8; 16]);
+        impl PodOnce for Bytes16 {}
+
+        #[repr(C)]
+        #[derive(Clone, Copy, Pod)]
+        struct PairU32(u32, u32);
+        impl PodOnce for PairU32 {}
+
+        assert!(io::is_non_tearing::<u8>());
+        assert!(io::is_non_tearing::<u16>());
+        assert!(io::is_non_tearing::<u32>());
+        assert!(io::is_non_tearing::<u64>());
+        assert!(io::is_non_tearing::<PairU32>());
+
+        assert!(!io::is_non_tearing::<ZeroSized>());
+        assert!(!io::is_non_tearing::<Bytes3>());
+        assert!(!io::is_non_tearing::<Bytes5>());
+        assert!(!io::is_non_tearing::<Bytes6>());
+        assert!(!io::is_non_tearing::<Bytes7>());
+        assert!(!io::is_non_tearing::<Bytes16>());
+    }
+
+    #[ktest]
+    fn read_write_custom_pod_once() {
+        #[repr(transparent)]
+        #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+        struct Reg8(u8);
+        impl PodOnce for Reg8 {}
+
+        #[repr(transparent)]
+        #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+        struct Reg16(u16);
+        impl PodOnce for Reg16 {}
+
+        #[repr(C)]
+        #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+        struct Bytes4([u8; 4]);
+        impl PodOnce for Bytes4 {}
+
+        #[repr(C)]
+        #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+        struct PairU32(u32, u32);
+        impl PodOnce for PairU32 {}
+
+        let mut reg8 = Reg8(0);
+        let mut reg16 = Reg16(0);
+        let mut bytes4 = Bytes4([0; 4]);
+        let mut pair = PairU32(0, 0);
+
+        // SAFETY: Each local variable is valid and properly aligned for its `PodOnce` type.
+        unsafe {
+            write_once(&mut reg8, Reg8(0x5A));
+            assert_eq!(read_once(&reg8), Reg8(0x5A));
+
+            write_once(&mut reg16, Reg16(0xBEEF));
+            assert_eq!(read_once(&reg16), Reg16(0xBEEF));
+
+            write_once(&mut bytes4, Bytes4([0x12, 0x34, 0x56, 0x78]));
+            assert_eq!(read_once(&bytes4), Bytes4([0x12, 0x34, 0x56, 0x78]));
+
+            write_once(&mut pair, PairU32(0x1122_3344, 0x5566_7788));
+            assert_eq!(read_once(&pair), PairU32(0x1122_3344, 0x5566_7788));
         }
     }
 

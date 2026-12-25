@@ -158,21 +158,29 @@ pub(crate) unsafe fn copy_to_mmio_val<T: PodOnce>(
 
 /// Writes one typed repeated-byte value into MMIO destination.
 ///
+/// This function will not compile unless `T` has a size and alignment of 1, 2, 4, or 8 bytes.
+///
 /// # Safety
 ///
 /// - `dst_io_ptr` must be valid for MMIO writes of `size_of::<T>()` bytes and aligned to `align_of::<T>()`.
 pub(crate) unsafe fn memset_mmio_val<T: PodOnce>(dst_io_ptr: &mut *mut u8, value: u8) -> usize {
+    const { assert!(matches!(size_of::<T>(), 1 | 2 | 4 | 8) && align_of::<T>() == size_of::<T>()) };
     debug_assert!((*dst_io_ptr).addr().is_multiple_of(align_of::<T>()));
 
     let repeated = u64::from_ne_bytes([value; 8]);
-    // SAFETY: The caller guarantees destination pointer is valid and aligned for `T`.
+    // SAFETY:
+    // 1. The caller guarantees `*dst_io_ptr` is valid for MMIO writes of `size_of::<T>()` bytes
+    //    and aligned to `align_of::<T>()`.
+    // 2. The compile-time assertion above guarantees `size_of::<T>()` and `align_of::<T>()` both
+    //    equal 1, 2, 4, or 8, so the target primitive pointer cast is aligned and all reachable
+    //    sizes are handled below.
     unsafe {
         match size_of::<T>() {
             1 => write_once((*dst_io_ptr).cast::<u8>(), repeated as u8),
             2 => write_once((*dst_io_ptr).cast::<u16>(), repeated as u16),
             4 => write_once((*dst_io_ptr).cast::<u32>(), repeated as u32),
             8 => write_once((*dst_io_ptr).cast::<u64>(), repeated),
-            _ => core::hint::unreachable_unchecked(),
+            _ => unreachable!(),
         }
     }
 

@@ -15,6 +15,8 @@ use crate::{
 /// This function is semantically equivalent to `core::ptr::read_volatile`
 /// but is manually implemented with a single memory load instruction.
 ///
+/// This function will not compile if `size_of::<T>()` is not 1, 2, 4, or 8 bytes.
+///
 /// # Safety
 ///
 /// Same as the safety requirement of `core::ptr::read_volatile`.
@@ -28,10 +30,15 @@ use crate::{
 /// by decoding the faulting CPU instruction.
 /// As such, the kernel must be compiled to emit simple load/store CPU instructions.
 pub(crate) unsafe fn read_once<T: PodOnce>(ptr: *const T) -> T {
+    const { assert!(matches!(size_of::<T>(), 1 | 2 | 4 | 8)) };
     debug_assert!(ptr.is_aligned());
     let mut val: u64 = 0;
 
-    // SAFETY: The caller guarantees `ptr` is valid for reads.
+    // SAFETY:
+    // 1. The caller guarantees `ptr` is valid for reads.
+    // 2. The compile-time assertion above guarantees `size_of::<T>()` is 1, 2, 4, or 8,
+    //    so `T` fits in `val` with `align_of::<T>() <= align_of::<u64>()`, `T` is `Pod`,
+    //    and the `match` covers all reachable sizes.
     unsafe {
         // EFFICIENCY: The match should be optimized out for release builds.
         //
@@ -52,7 +59,7 @@ pub(crate) unsafe fn read_once<T: PodOnce>(ptr: *const T) -> T {
             8 => {
                 asm!("mov {0}, [{1}]", out(reg) val, in(reg) ptr, options(nostack, readonly, preserves_flags))
             }
-            _ => core::hint::unreachable_unchecked(),
+            _ => unreachable!(),
         }
         // EFFICIENCY: This should compile to a no-op for release builds.
         // This is because both the source and destination locations fit in a register.
@@ -63,6 +70,8 @@ pub(crate) unsafe fn read_once<T: PodOnce>(ptr: *const T) -> T {
 
 /// Writes to a pointer with a non-tearing memory store.
 ///
+/// This function will not compile if `size_of::<T>()` is not 1, 2, 4, or 8 bytes.
+///
 /// # Safety
 ///
 /// Same as the safety requirement of `core::ptr::write_volatile`.
@@ -71,10 +80,15 @@ pub(crate) unsafe fn read_once<T: PodOnce>(ptr: *const T) -> T {
 ///
 /// Refer to the "Guarantee" section of [`read_once`].
 pub(crate) unsafe fn write_once<T: PodOnce>(ptr: *mut T, val: T) {
+    const { assert!(matches!(size_of::<T>(), 1 | 2 | 4 | 8)) };
     debug_assert!(ptr.is_aligned());
     let mut tmp: u64 = 0;
 
-    // SAFETY: The caller guarantees `ptr` is valid for writes.
+    // SAFETY:
+    // 1. The caller guarantees `ptr` is valid for writes.
+    // 2. The compile-time assertion above guarantees `size_of::<T>()` is 1, 2, 4, or 8,
+    //    so `T` fits in `tmp` with `align_of::<T>() <= align_of::<u64>()` and the `match`
+    //    covers all reachable sizes.
     unsafe {
         // EFFICIENCY: This should be a no-op for release build.
         // This is because both the source and destination locations fit in a register.
@@ -100,7 +114,7 @@ pub(crate) unsafe fn write_once<T: PodOnce>(ptr: *mut T, val: T) {
             8 => {
                 asm!("mov [{0}], {1}", in(reg) ptr, in(reg) tmp, options(nostack, preserves_flags))
             }
-            _ => core::hint::unreachable_unchecked(),
+            _ => unreachable!(),
         }
     }
 }
