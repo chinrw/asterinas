@@ -462,7 +462,7 @@ impl<'a> VmReader<'a, Infallible> {
         let cursor = self.cursor.cast::<T>();
         assert!(cursor.is_aligned());
 
-        const { assert!(pod_once_impls::is_non_tearing::<T>()) };
+        const { assert!(is_non_tearing::<T>()) };
 
         // SAFETY: We have checked that the number of bytes remaining is at least the size of `T`
         // and that the cursor is properly aligned with respect to the type `T`. All other safety
@@ -718,7 +718,7 @@ impl<'a> VmWriter<'a, Infallible> {
         let cursor = self.cursor.cast::<T>();
         assert!(cursor.is_aligned());
 
-        const { assert!(pod_once_impls::is_non_tearing::<T>()) };
+        const { assert!(is_non_tearing::<T>()) };
 
         // SAFETY: We have checked that the number of bytes remaining is at least the size of `T`
         // and that the cursor is properly aligned with respect to the type `T`. All other safety
@@ -975,6 +975,8 @@ impl<'a> From<&'a mut [u8]> for VmWriter<'a, Infallible> {
 /// `read_once`/`write_once` will lead to a failed compile-time assertion.
 pub trait PodOnce: Pod {}
 
+pub(crate) use self::pod_once_impls::is_non_tearing;
+
 #[cfg(any(
     target_arch = "x86_64",
     target_arch = "riscv64",
@@ -995,13 +997,15 @@ mod pod_once_impls {
     impl PodOnce for i64 {}
     impl PodOnce for isize {}
 
-    /// Checks whether the memory operation created by `ptr::read_volatile` and
-    /// `ptr::write_volatile` doesn't tear.
+    /// Checks whether a single load or store of `T` does not tear on the
+    /// current architecture.
     ///
-    /// Note that the Rust documentation makes no such guarantee, and even the wording in the LLVM
-    /// LangRef is ambiguous. But this is unlikely to break in practice because the Linux kernel
-    /// also uses "volatile" semantics to implement `READ_ONCE`/`WRITE_ONCE`.
-    pub(super) const fn is_non_tearing<T>() -> bool {
+    /// Note that the Rust documentation makes no such guarantee for
+    /// `ptr::read_volatile` and `ptr::write_volatile`, and even the wording
+    /// in the LLVM LangRef is ambiguous. But this is unlikely to break in
+    /// practice because the Linux kernel also uses "volatile" semantics to
+    /// implement `READ_ONCE`/`WRITE_ONCE`.
+    pub(crate) const fn is_non_tearing<T>() -> bool {
         let size = size_of::<T>();
 
         size == 1 || size == 2 || size == 4 || size == 8
