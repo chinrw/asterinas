@@ -127,6 +127,7 @@ mod reclaim;
 mod tests;
 mod vmo;
 
+pub(in crate::vm) use cache_page::is_cache_page;
 pub(crate) use cache_page::{CachePage, CachePageExt, CachePageMeta, LockedCachePage};
 pub(crate) use error_record::{ErrorObserver, ErrorRecord};
 pub use readahead::Readahead;

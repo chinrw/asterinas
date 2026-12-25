@@ -235,7 +235,7 @@ impl CommitMode {
 /// A mode specified when committing a new [`Vmo`] page to the map in a page table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum VmoMapMode {
-    /// The page is private. It can be a snapshot.
+    /// The page is private (read-only until copy-on-write).
     Private,
     /// The page is shared. It needs to be read.
     SharedRead,
@@ -252,7 +252,7 @@ impl VmoMapMode {
         // storage or report an error if reading fails.
         debug_assert!(!state.is_uninit());
 
-        if state.is_evicted() && self.is_shared() {
+        if state.is_evicted() {
             // Wait for detachment before the fault retries the current entry.
             let _ = page.lock_guard();
         } else if self.is_write() && state.is_up_to_date() {
@@ -269,11 +269,8 @@ impl VmoMapMode {
     /// when mapping `page`. See also the "Map modes" section in [`Vmo::try_commit_page`].
     fn try_ensure(self, page_idx: usize, page: &CachePage) -> Result<Self, VmoCommitError> {
         let state = page.state();
-        if state.is_uninit() || (state.is_evicted() && self.is_shared()) {
+        if state.is_uninit() || state.is_evicted() {
             return Err(VmoCommitError::NeedIo { index: page_idx });
-        }
-        if state.is_evicted() {
-            return Ok(Self::Private);
         }
         if state.is_dirty() {
             return Ok(Self::SharedWrite);
@@ -294,10 +291,6 @@ impl VmoMapMode {
 
     fn is_write(self) -> bool {
         matches!(self, Self::SharedWrite)
-    }
-
-    fn is_shared(self) -> bool {
-        matches!(self, Self::SharedRead | Self::SharedWrite)
     }
 }
 
@@ -532,7 +525,8 @@ impl Vmo {
 
         drop(locked_pages);
 
-        locked_rmap.unmap_shared(page_idx_range.start * PAGE_SIZE..page_idx_range.end * PAGE_SIZE);
+        locked_rmap
+            .unmap_file_backed(page_idx_range.start * PAGE_SIZE..page_idx_range.end * PAGE_SIZE);
 
         Ok(())
     }
@@ -1171,9 +1165,10 @@ impl<'a> BackedVmo<'a> {
             return Ok(());
         }
 
-        locked_rmap.unmap_shared(page_idx_range.start * PAGE_SIZE..page_idx_range.end * PAGE_SIZE);
+        locked_rmap
+            .unmap_file_backed(page_idx_range.start * PAGE_SIZE..page_idx_range.end * PAGE_SIZE);
 
-        // While these evicted pages are locked, no new shared mapping can use them.
+        // While these evicted pages are locked, no new mapping can use them.
         // Therefore, we can release the reverse-mapping lock now.
         drop(locked_rmap);
 
@@ -1216,7 +1211,8 @@ impl<'a> BackedVmo<'a> {
             return Ok(());
         }
 
-        locked_rmap.unmap_shared(page_idx_range.start * PAGE_SIZE..page_idx_range.end * PAGE_SIZE);
+        locked_rmap
+            .unmap_file_backed(page_idx_range.start * PAGE_SIZE..page_idx_range.end * PAGE_SIZE);
 
         drop(locked_rmap);
 
