@@ -114,9 +114,8 @@ pub(crate) unsafe fn copy_from_mmio_val<T: PodOnce>(
     unsafe {
         let val: T = read_once((*src_io_ptr).cast::<T>());
         let dst = *dst_ptr;
-        let align_mask = size_of::<T>() - 1;
-        if dst.addr() & align_mask == 0 {
-            core::ptr::write(dst.cast::<T>(), val);
+        if let Some(aligned_dst) = dst.try_cast_aligned::<T>() {
+            core::ptr::write(aligned_dst, val);
         } else {
             core::ptr::write_unaligned(dst.cast::<T>(), val);
         }
@@ -142,11 +141,10 @@ pub(crate) unsafe fn copy_to_mmio_val<T: PodOnce>(
     // SAFETY: The caller guarantees the regular memory and MMIO pointers are valid.
     unsafe {
         let src = *src_ptr;
-        let align_mask = size_of::<T>() - 1;
-        let val: T = if src.addr() & align_mask != 0 {
-            core::ptr::read_unaligned(src.cast::<T>())
+        let val: T = if let Some(aligned_src) = src.try_cast_aligned::<T>() {
+            core::ptr::read(aligned_src)
         } else {
-            core::ptr::read(src.cast::<T>())
+            core::ptr::read_unaligned(src.cast::<T>())
         };
         write_once((*dst_io_ptr).cast::<T>(), val);
     }
@@ -178,4 +176,77 @@ pub(crate) unsafe fn memset_mmio_val<T: PodOnce>(dst_io_ptr: &mut *mut u8, value
 
     *dst_io_ptr = (*dst_io_ptr).wrapping_add(size_of::<T>());
     size_of::<T>()
+}
+
+#[cfg(ktest)]
+mod test {
+    use super::{copy_from_mmio_val, copy_to_mmio_val};
+    use crate::prelude::ktest;
+
+    #[ktest]
+    fn copy_from_mmio_val_aligned_and_unaligned() {
+        let src: u64 = 0x1122_3344_5566_7788;
+        let src_bytes = src.to_ne_bytes();
+
+        for dst_offset in [0usize, 1] {
+            let mut dst = [0u64; 2];
+            let dst_bytes = dst.as_mut_ptr().cast::<u8>();
+            // SAFETY: `dst_offset` is 0 or 1, leaving at least 8 bytes within `dst`.
+            let mut dst_ptr = unsafe { dst_bytes.add(dst_offset) };
+            let mut src_io_ptr = (&raw const src).cast::<u8>();
+
+            // SAFETY: `src_io_ptr` is 8-byte aligned and both buffers are valid for 8 bytes.
+            let copied = unsafe { copy_from_mmio_val::<u64>(&mut dst_ptr, &mut src_io_ptr) };
+
+            assert_eq!(copied, size_of::<u64>());
+            // SAFETY: `dst_bytes` points to the 16-byte `dst` array.
+            let written = unsafe { core::slice::from_raw_parts(dst_bytes.add(dst_offset), 8) };
+            assert_eq!(written, &src_bytes);
+            assert_eq!(
+                dst_ptr.addr(),
+                dst_bytes.addr() + dst_offset + size_of::<u64>()
+            );
+            assert_eq!(
+                src_io_ptr.addr(),
+                (&raw const src).addr() + size_of::<u64>()
+            );
+        }
+    }
+
+    #[ktest]
+    fn copy_to_mmio_val_aligned_and_unaligned() {
+        let expected: u64 = 0x8877_6655_4433_2211;
+        let expected_bytes = expected.to_ne_bytes();
+
+        for src_offset in [0usize, 1] {
+            let mut src = [0u64; 2];
+            let src_bytes = src.as_mut_ptr().cast::<u8>();
+            // SAFETY: `src_offset` is 0 or 1, leaving at least 8 bytes within `src`.
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    expected_bytes.as_ptr(),
+                    src_bytes.add(src_offset),
+                    size_of::<u64>(),
+                );
+            }
+            // SAFETY: `src_offset` is within `src`.
+            let mut src_ptr = unsafe { src_bytes.cast_const().add(src_offset) };
+            let mut dst: u64 = 0;
+            let mut dst_io_ptr = (&raw mut dst).cast::<u8>();
+
+            // SAFETY: `dst_io_ptr` is 8-byte aligned and both buffers are valid for 8 bytes.
+            let copied = unsafe { copy_to_mmio_val::<u64>(&mut src_ptr, &mut dst_io_ptr) };
+
+            assert_eq!(copied, size_of::<u64>());
+            assert_eq!(dst, expected);
+            assert_eq!(
+                src_ptr.addr(),
+                src_bytes.addr() + src_offset + size_of::<u64>()
+            );
+            assert_eq!(
+                dst_io_ptr.addr(),
+                (&raw const dst).addr() + size_of::<u64>()
+            );
+        }
+    }
 }

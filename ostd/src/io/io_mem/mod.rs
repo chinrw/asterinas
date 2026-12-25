@@ -284,10 +284,9 @@ impl IoMem<Insensitive> {
 impl VmIoOnce for IoMem<Insensitive> {
     fn read_once<T: PodOnce>(&self, offset: usize) -> Result<T> {
         self.check_range(offset, size_of::<T>())?;
-        let ptr = (self.base() + offset) as *const T;
-        if !ptr.is_aligned() {
-            return Err(Error::InvalidArgs);
-        }
+        let ptr = ((self.base() + offset) as *const u8)
+            .try_cast_aligned::<T>()
+            .ok_or(Error::InvalidArgs)?;
 
         // SAFETY: The pointer is properly aligned and within the validated range.
         let val = unsafe { read_once(ptr) };
@@ -296,10 +295,9 @@ impl VmIoOnce for IoMem<Insensitive> {
 
     fn write_once<T: PodOnce>(&self, offset: usize, value: &T) -> Result<()> {
         self.check_range(offset, size_of::<T>())?;
-        let ptr = (self.base() + offset) as *mut T;
-        if !ptr.is_aligned() {
-            return Err(Error::InvalidArgs);
-        }
+        let ptr = ((self.base() + offset) as *mut u8)
+            .try_cast_aligned::<T>()
+            .ok_or(Error::InvalidArgs)?;
 
         // SAFETY: The pointer is properly aligned and within the validated range.
         unsafe { write_once(ptr, *value) };
@@ -437,10 +435,39 @@ impl<SecuritySensitivity> Drop for IoMem<SecuritySensitivity> {
 
 #[cfg(ktest)]
 mod test {
+    use super::IoMem;
     use crate::{
+        Error,
         arch::io::io_mem::{copy_from_mmio, copy_to_mmio, read_once, write_once},
+        mm::{PAGE_SIZE, VmIoOnce},
         prelude::ktest,
     };
+
+    #[ktest]
+    fn read_write_once_unaligned_returns_invalid_args() {
+        // Use a synthetic page-aligned physical address above RAM and disjoint
+        // from `mm::test` ranges. The accesses below fail alignment validation
+        // before issuing any MMIO load or store.
+        const SYNTHETIC_IOMEM_PADDR: usize = 0x100_000_100_000;
+
+        let iomem =
+            IoMem::acquire(SYNTHETIC_IOMEM_PADDR..SYNTHETIC_IOMEM_PADDR + PAGE_SIZE).unwrap();
+
+        assert_eq!(iomem.read_once::<u16>(1), Err(Error::InvalidArgs));
+        assert_eq!(iomem.read_once::<u32>(2), Err(Error::InvalidArgs));
+        assert_eq!(iomem.read_once::<u64>(4), Err(Error::InvalidArgs));
+        assert_eq!(iomem.write_once::<u16>(1, &0), Err(Error::InvalidArgs));
+        assert_eq!(iomem.write_once::<u32>(2, &0), Err(Error::InvalidArgs));
+        assert_eq!(iomem.write_once::<u64>(4, &0), Err(Error::InvalidArgs));
+
+        // A subslice starting at an odd byte makes `offset == 0` misaligned too.
+        let unaligned_slice = iomem.slice(1..PAGE_SIZE);
+        assert_eq!(unaligned_slice.read_once::<u16>(0), Err(Error::InvalidArgs));
+        assert_eq!(
+            unaligned_slice.write_once::<u32>(0, &0),
+            Err(Error::InvalidArgs)
+        );
+    }
 
     #[ktest]
     fn read_write_u8() {
