@@ -239,6 +239,24 @@ mod io {
         assert_eq!(val, read_val);
     }
 
+    #[ktest]
+    #[should_panic(expected = "the reader cursor is not aligned")]
+    fn read_once_unaligned_panics() {
+        let buffer = [0u64; 2];
+        let mut reader = VmReader::from(buffer.as_bytes());
+        reader.skip(1);
+        let _ = reader.read_once::<u64>();
+    }
+
+    #[ktest]
+    #[should_panic(expected = "the writer cursor is not aligned")]
+    fn write_once_unaligned_panics() {
+        let mut buffer = [0u64; 2];
+        let mut writer = VmWriter::from(buffer.as_mut_bytes());
+        writer.skip(1);
+        let _ = writer.write_once(&0u64);
+    }
+
     /// Tests the `write_val` method in Infallible mode.
     #[ktest]
     fn write_val_infallible() {
@@ -392,6 +410,29 @@ mod io {
         let mut reader = segment.reader().to_fallible();
         assert_eq!(reader.atomic_load::<u32>().unwrap(), 300);
         assert_eq!(reader.read_val::<u32>().unwrap(), 300);
+    }
+
+    #[ktest]
+    #[should_panic(expected = "the reader cursor is not aligned")]
+    fn atomic_load_unaligned_panics() {
+        let buffer = [0u64; 2];
+        let mut reader = VmReader::from(buffer.as_bytes()).to_fallible();
+        reader.skip(1);
+        let _ = reader.atomic_load::<u32>();
+    }
+
+    #[ktest]
+    #[should_panic(expected = "the writer cursor is not aligned")]
+    fn atomic_compare_exchange_unaligned_panics() {
+        let segment = FrameAllocOptions::new()
+            .zeroed(true)
+            .alloc_segment(1)
+            .unwrap();
+        let mut reader = segment.reader().to_fallible();
+        let mut writer = segment.writer().to_fallible();
+        reader.skip(1);
+        writer.skip(1);
+        let _ = writer.atomic_compare_exchange(&reader, 0u32, 1u32);
     }
 
     /// Tests the `fill_zeros` method in Fallible mode.

@@ -459,8 +459,10 @@ impl<'a> VmReader<'a, Infallible> {
             return Err(Error::InvalidArgs);
         }
 
-        let cursor = self.cursor.cast::<T>();
-        assert!(cursor.is_aligned());
+        let cursor = self
+            .cursor
+            .try_cast_aligned::<T>()
+            .expect("the reader cursor is not aligned");
 
         const { assert!(pod_once_impls::is_non_tearing::<T>()) };
 
@@ -567,8 +569,10 @@ impl VmReader<'_, Fallible> {
             return Err(Error::InvalidArgs);
         }
 
-        let cursor = self.cursor.cast::<T>();
-        assert!(cursor.is_aligned());
+        let cursor = self
+            .cursor
+            .try_cast_aligned::<T>()
+            .expect("the reader cursor is not aligned");
 
         // SAFETY:
         // 1. The cursor is either valid for reading or in user space for `size_of::<T>()` bytes.
@@ -715,8 +719,10 @@ impl<'a> VmWriter<'a, Infallible> {
             return Err(Error::InvalidArgs);
         }
 
-        let cursor = self.cursor.cast::<T>();
-        assert!(cursor.is_aligned());
+        let cursor = self
+            .cursor
+            .try_cast_aligned::<T>()
+            .expect("the writer cursor is not aligned");
 
         const { assert!(pod_once_impls::is_non_tearing::<T>()) };
 
@@ -855,8 +861,10 @@ impl VmWriter<'_, Fallible> {
 
         assert_eq!(self.cursor.cast_const(), reader.cursor);
 
-        let cursor = self.cursor.cast::<T>();
-        assert!(cursor.is_aligned());
+        let cursor = self
+            .cursor
+            .try_cast_aligned::<T>()
+            .expect("the writer cursor is not aligned");
 
         // SAFETY:
         // 1. The cursor is either valid for reading and writing or in user space for
