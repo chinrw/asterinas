@@ -189,23 +189,6 @@ RUN cargo install --locked \
     mdbook@0.5.2 \
     typos-cli@1.39.0
 
-#= Build RustSBI ==============================================================
-
-FROM osdk-base AS rustsbi
-
-# RustSBI Prototyper provides bootable firmware that implements SBI services.
-# Its dynamic mode receives the next-stage kernel entry point from QEMU at boot,
-# so the same firmware can boot different test kernels without being rebuilt.
-WORKDIR /root
-# Pin the latest upstream commit as of 2026-11-17.
-RUN git clone https://github.com/rustsbi/rustsbi.git \
-    && git -C rustsbi checkout ee559644418b29cd3be5e55c9dda4af9f87a1cae
-WORKDIR /root/rustsbi
-RUN cargo prototyper build \
-    && install -D -m 644 \
-        target/riscv64gc-unknown-none-elf/release/rustsbi-prototyper-dynamic.bin \
-        /usr/local/share/rustsbi/rustsbi-prototyper-dynamic.bin
-
 #= The final stages to produce the OSDK development image ====================
 
 FROM osdk-base AS osdk-final
@@ -220,36 +203,20 @@ RUN cargo install klint --git https://github.com/Rust-for-Linux/klint --rev 3b09
 RUN bash -c 'sh <(curl -L https://nixos.org/nix/install) --daemon --yes --no-channel-add' \
     && echo 'experimental-features = nix-command flakes' >> /etc/nix/nix.conf
 ENV PATH="/nix/var/nix/profiles/default/bin:${PATH}"
-COPY flake.lock /usr/local/share/aster-nix/
-RUN <<'EOF'
-set -eu
-nixpkgs_url="$(python3 - <<'PYTHON'
-import json
-
-with open("/usr/local/share/aster-nix/flake.lock") as f:
-    lock = json.load(f)
-node = lock["nodes"][lock["root"]]["inputs"]["nixpkgs"]
-source = lock["nodes"][node]["locked"]
-print(f"https://github.com/{source['owner']}/{source['repo']}/archive/{source['rev']}.tar.gz")
-PYTHON
-)"
-nix-channel --add "$nixpkgs_url" nixpkgs
-nix-channel --add "$nixpkgs_url" nixos
-nix-channel --update
-EOF
 
 # Install `install-aster-nix-pkg`.
-COPY flake.nix /usr/local/share/aster-nix/
+COPY flake.nix flake.lock /usr/local/share/aster-nix/
 COPY tools/dev_env/nix /usr/local/share/aster-nix/tools/dev_env/nix
 COPY --chmod=755 tools/dev_env/install-aster-nix-pkg /usr/local/share/aster-nix/tools/dev_env/install-aster-nix-pkg
 RUN ln -s /usr/local/share/aster-nix/tools/dev_env/install-aster-nix-pkg /usr/local/bin/install-aster-nix-pkg
 
-# Install QEMU.
-RUN install-aster-nix-pkg --gc qemu /usr/local/qemu
+# Share QEMU and RustSBI with the Nix development shell.
+# Drop build derivations here so their source trees do not end up in this layer.
+RUN --mount=type=cache,target=/root/.cache/nix install-aster-nix-pkg rustsbi /usr/local/rustsbi \
+    && install-aster-nix-pkg qemu /usr/local/qemu \
+    && nix-store --gc --option keep-derivations false \
+    && ln -s /usr/local/rustsbi/share/rustsbi /usr/local/share/rustsbi
 ENV PATH="/usr/local/qemu/bin:${PATH}"
-
-# Install RustSBI for RISC-V tests that need to propagate SBI shutdown failure.
-COPY --from=rustsbi /usr/local/share/rustsbi /usr/local/share/rustsbi
 
 # Install OVMF built from the previous stages
 COPY --from=ovmf /root/edk2/Build/OvmfX64/RELEASE_GCC5/FV/ /root/ovmf/release

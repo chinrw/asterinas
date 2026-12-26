@@ -34,10 +34,10 @@ the definitions that the Docker image installs with `make install_host_pkgs`.
 
 The Rust toolchain is read from [`rust-toolchain.toml`](../../../rust-toolchain.toml),
 and the shell adds `rust-analyzer` from the same nightly.
-RustSBI uses the `rust-toolchain.toml` in its pinned upstream source, as it does in Docker.
+RustSBI uses the `rust-toolchain.toml` in its pinned upstream source.
 Read each toolchain from its source file rather than duplicating the version in Nix expressions.
 
-The GRUB version, the edk2 release used to build OVMF, and the RustSBI revision follow the
+The GRUB version and the edk2 release used to build OVMF follow the
 [OSDK Dockerfile](../../../osdk/tools/docker/Dockerfile).
 When you bump one of these dependencies in that Dockerfile,
 bump its Nix counterpart in the same change.
@@ -50,8 +50,8 @@ That first run is expected to fail with a hash mismatch.
 The error prints the real hash after `got:`, so copy that value into the file.
 The workflow then rebuilds the packages and boots the kernel from them.
 
-QEMU ([`packages/qemu.nix`](packages/qemu.nix)) and the vDSO files (`asterinas-vdso` in [`overlay.nix`](overlay.nix)) are shared with the Docker images.
-Update the version or revision and hash in Nix, verify with `nix build .#qemu` or `nix build .#vdso`,
+QEMU ([`packages/qemu.nix`](packages/qemu.nix)), RustSBI ([`packages/rustsbi.nix`](packages/rustsbi.nix)), and the vDSO files (`asterinas-vdso` in [`overlay.nix`](overlay.nix)) are shared with the Docker images.
+Update the version or revision and hash in Nix, verify with `nix build .#qemu`, `nix build .#rustsbi`, or `nix build .#vdso`,
 and rebuild the Docker image chain.
 
 To update the main nixpkgs source, run `nix flake update nixpkgs` from the repository root,
@@ -61,9 +61,9 @@ Review the lock diff, then run the validation commands below.
 If Nix reports that `nix-command` or `flakes` is disabled,
 add `--extra-experimental-features 'nix-command flakes'` to the command.
 
-The [OSDK Docker image](../../../osdk/tools/docker/Dockerfile)
-creates its `nixpkgs` and `nixos` channels from the locked revision when built.
-Updating `flake.lock` does not change the channels in published Docker images,
+The development Docker images bake in the `flake.lock` revision of `nixpkgs` at build time
+instead of configuring `nix-channel` subscriptions.
+Updating `flake.lock` does not change the revision pinned in published Docker images,
 so rebuild the Docker image chain to pick up the new revision.
 The "Check nixpkgs source" step in the
 [Test Nix flake workflow](../../../.github/workflows/test_nix_flake.yml)
@@ -82,7 +82,6 @@ The shell omits klint, because no build or check target invokes it.
 ## Docker builds
 
 The [OSDK Docker image](../../../osdk/tools/docker/Dockerfile) installs Nix with flakes enabled,
-registers the `nixpkgs` and `nixos` channels from `flake.lock`,
 copies the flake files into `/usr/local/share/aster-nix`,
 and links [`install-aster-nix-pkg`](../install-aster-nix-pkg) into `/usr/local/bin`.
 Downstream Dockerfiles and container shells can run
@@ -90,11 +89,15 @@ Downstream Dockerfiles and container shells can run
 to install any package defined under `tools/dev_env/nix` (such as `qemu` and `vdso`).
 The script pins each output under `/nix/var/nix/gcroots/` and links `<dest>` to it.
 
-Preserve those named roots when changing cleanup steps in the
-[prebuilt Nix packages Docker image](../docker/prebuilt-nix-packages/Dockerfile),
+The [prebuilt Nix packages Docker image](../docker/prebuilt-nix-packages/Dockerfile)
+pins the locked `nixpkgs` source at `/nix/var/nix/gcroots/aster-nixpkgs`
+and configures `nix-path` in `/etc/nix/nix.conf` for `<nixpkgs>` lookups.
+
+Preserve those named roots under `/nix/var/nix/gcroots/`
+when changing cleanup steps in the prebuilt Nix packages Docker image,
 which removes automatic roots before building the test packages.
-Do not run garbage collection after the final `initramfs_pkgs`
-build or in downstream Dockerfiles.
+Do not run garbage collection after the final `initramfs_pkgs` build
+or in downstream Dockerfiles.
 That build leaves unrooted dependencies such as `stdenvNoCC` in the store for CI.
 
 ## Validation
