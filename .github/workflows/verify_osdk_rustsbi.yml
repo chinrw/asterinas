@@ -17,8 +17,8 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 150
     env:
-      BASE: 532d5acf8ca84c829f5ce7654c9322d3dd5e8381
-      CANDIDATE: 526c26a6c38c3811658150850c5cd77df9ba310e
+      BASE: 2a18de486f6d30b05f9d6a6cd2d284f21d7ebc17
+      CANDIDATE: 3ea1b9cb7cbeef2a76306b7693bc263ad80148d8
     steps:
       - uses: actions/checkout@v4
         with:
