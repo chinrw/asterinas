@@ -16,12 +16,14 @@ clang --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64d -c "$input/console.
 ld.lld -T "$input/console.ld" -o "$input/console.elf" "$input/console.o"
 llvm-objcopy -O binary "$input/console.elf" "$input/console.bin"
 
-for variant in before after; do
-    if [[ $variant == before ]]; then
-        spec=$BASE
-    else
-        spec=$CANDIDATE
-    fi
+# Separate the effect of GC from the net change against main.
+for variant in before default-gc after; do
+    case "$variant" in
+        before) spec=$BASE ;;
+        default-gc) spec=$(git rev-parse HEAD^) ;;
+        after) spec=$CANDIDATE ;;
+    esac
+    echo "$variant commit=$spec"
     ctx="$RUNNER_TEMP/osdk-$variant"
     mkdir -p "$ctx"
     git archive "$spec" | tar -C "$ctx" -xf -
@@ -37,8 +39,11 @@ for variant in before after; do
     if [[ $variant == before ]]; then
         original=$size
         previous=$layers
+    elif [[ $variant == default-gc ]]; then
+        default_gc=$size
     else
         echo "delta inspect=$((size-original)) history=$((layers-previous))"
+        echo "gc-only inspect=$((size-default_gc))"
     fi
 done
 
@@ -50,7 +55,7 @@ nix develop --accept-flake-config --no-update-lock-file -c bash -ec '
 ' bash "$input"
 RUSTSBI_DIR=/tmp/custom nix develop --accept-flake-config --no-update-lock-file \
     -c bash -ec 'test "$RUSTSBI_DIR" = /tmp/custom'
-for variant in before after; do
+for variant in before default-gc after; do
     docker run --pull never --rm --network none -v "$input:/test:ro" \
         "asterinas/osdk-dev:rustsbi-$variant" bash /test/check-fw.sh "$variant"
 done

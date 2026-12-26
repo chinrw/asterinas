@@ -5,6 +5,13 @@ dir=/usr/local/share/rustsbi
 fw=$dir/rustsbi-prototyper-dynamic.bin
 echo "image=$1 host=$(uname -m)"
 qemu-system-riscv64 --version | head -1
+if [[ $1 == default-gc || $1 == after ]]; then
+    sources=$(find /nix/store -maxdepth 1 -name '*-source' -exec test -f '{}/firmware/prototyper/Cargo.toml' \; -print)
+    echo "$1 RustSBI sources: ${sources:-none}"
+    if [[ $1 == after ]]; then
+        test -z "$sources"
+    fi
+fi
 for phase in installed collected; do
     if [[ $phase == collected ]]; then
         rm -f /nix/var/nix/gcroots/auto/*

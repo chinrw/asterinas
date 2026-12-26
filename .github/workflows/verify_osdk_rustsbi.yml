@@ -18,7 +18,7 @@ jobs:
     timeout-minutes: 150
     env:
       BASE: 2a18de486f6d30b05f9d6a6cd2d284f21d7ebc17
-      CANDIDATE: 3ea1b9cb7cbeef2a76306b7693bc263ad80148d8
+      CANDIDATE: 771d3391c98b40c837114699084852eea979ff8a
     steps:
       - uses: actions/checkout@v4
         with:
@@ -28,7 +28,7 @@ jobs:
         with:
           path: product
           ref: ${{ env.CANDIDATE }}
-          fetch-depth: 4
+          fetch-depth: 5
           persist-credentials: false
       - name: Prepare native Docker runner
         run: |
