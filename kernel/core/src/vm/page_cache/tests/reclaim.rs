@@ -139,3 +139,33 @@ fn buffered_write_retries_at_first_reclaimed_page() {
     assert_eq!(backend.persisted_page_bytes(1), vec![0x41; PAGE_SIZE]);
     assert_eq!(backend.persisted_page_bytes(2), vec![0x42; PAGE_SIZE]);
 }
+
+#[ktest]
+fn orphaned_uninit_page_is_reclaimable() {
+    let backend = MockPageCacheBackend::new(1);
+    backend.fail_read_submission(0);
+    let cache = base::new_backend_page_cache(&backend, 1);
+
+    let mut byte = [0];
+    assert!(cache.read_bytes(0, &mut byte).is_err());
+
+    let page = {
+        let guard = disable_preempt();
+        cache
+            .as_vmo()
+            .pages
+            .load(&guard, 0)
+            .expect("failed read left an uninitialized page in XArray")
+            .clone()
+    };
+    assert!(page.state().is_uninit());
+
+    let vmo = cache.as_vmo().as_backed_vmo().unwrap();
+    let mut result = vmo.try_reclaim_page(&page);
+    if result == ReclaimResult::Referenced {
+        result = vmo.try_reclaim_page(&page);
+    }
+    assert_eq!(result, ReclaimResult::Removed);
+    assert!(page.state().is_evicted());
+    assert!(cache.as_vmo().pages.load(&disable_preempt(), 0).is_none());
+}

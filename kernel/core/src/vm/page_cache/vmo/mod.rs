@@ -24,7 +24,9 @@ use core::{
 use align_ext::AlignExt;
 use io_util::batch::IoBatch;
 use ostd::{
-    mm::{FrameAllocOptions, HasPaddr, frame::linked_list::Link, io::util::HasVmReaderWriter},
+    mm::{
+        Frame, FrameAllocOptions, HasPaddr, frame::linked_list::Link, io::util::HasVmReaderWriter,
+    },
     task::disable_preempt,
 };
 use xarray::{Cursor, LockedXArray, XArray};
@@ -989,8 +991,10 @@ impl<'a> BackedVmo<'a> {
 
     /// Writes data to pages with backend dirty tracking.
     ///
-    /// Each page is locked before writing to ensure correct state transitions
-    /// and marked dirty for later writeback.
+    /// User-memory copies always complete before taking `CachePage::LOCKED` or
+    /// publishing newly allocated pages into `XArray` and `ReclaimDomain`, so a
+    /// faulting or inaccessible user buffer cannot self-deadlock on the page
+    /// lock or leak uninitialized pages.
     fn write_pages(
         &self,
         range: &Range<usize>,
@@ -1001,55 +1005,210 @@ impl<'a> BackedVmo<'a> {
     ) -> Result<()> {
         let page_idx_range = get_page_idx_range(range);
         let mut current_idx = page_idx_range.start;
+        let mut scratch: Option<Frame<()>> = None;
 
         while current_idx < page_idx_range.end {
-            self.vmo.collect_write_pages(
-                current_idx,
-                page_idx_range.end,
-                commit_mode,
-                page_batch,
-            )?;
+            if commit_mode.skips_init() {
+                debug_assert_eq!(*page_offset, 0);
+                page_batch.clear();
+                let missing_idx = self.vmo.collect_cached_pages(
+                    current_idx,
+                    page_idx_range.end,
+                    |_| false,
+                    page_batch,
+                );
 
-            // `current_idx < page_idx_range.end` guarantees at least one page is successfully
-            // collected here.
-            let mut next_idx = page_batch.last().unwrap().0 + 1;
-
-            for (idx, page) in page_batch.drain(..) {
-                let locked_page = page.lock();
-
-                let state = locked_page.state();
-                if state.is_evicted() {
-                    // Retry. We will not see this page again because we've acquired the page lock.
-                    next_idx = idx;
-                    break;
-                }
-
-                let written_size = match locked_page
-                    .writer()
-                    .skip(*page_offset)
-                    .write_fallible(reader)
-                {
-                    Ok(written_size) => written_size,
-                    Err((err, written_size)) => {
-                        // If the page is not initialized, keep it as it is on a partial write.
-                        if written_size > 0 && state.is_up_to_date() {
-                            locked_page.set_dirty();
+                for (idx, page) in page_batch.drain(..) {
+                    let buf = match &scratch {
+                        Some(frame) => frame,
+                        None => {
+                            scratch.insert(FrameAllocOptions::new().zeroed(false).alloc_frame()?)
                         }
-                        return Err(Error::from(err));
-                    }
-                };
-
-                if written_size > 0 {
-                    locked_page.set_dirty();
+                    };
+                    self.write_resident_full_page(idx, page, reader, buf)?;
+                    current_idx = idx + 1;
                 }
 
+                if let Some(missing_idx) = missing_idx {
+                    self.write_missing_full_page(missing_idx, reader)?;
+                    current_idx = missing_idx + 1;
+                }
+            } else {
+                let current_byte = current_idx * PAGE_SIZE + *page_offset;
+                let page_end = (current_idx + 1) * PAGE_SIZE;
+                let write_len = range.end.min(page_end) - current_byte;
+                let buf = match &scratch {
+                    Some(frame) => frame,
+                    None => scratch.insert(FrameAllocOptions::new().zeroed(false).alloc_frame()?),
+                };
+                self.write_partial_page(current_idx, *page_offset, write_len, reader, buf)?;
                 *page_offset = 0;
+                current_idx += 1;
             }
-
-            current_idx = next_idx;
         }
 
         Ok(())
+    }
+
+    /// Copies a full page from `reader` into a private frame before inserting it
+    /// into the page cache or overwriting a concurrently inserted page.
+    fn write_missing_full_page(&self, page_idx: usize, reader: &mut VmReader) -> Result<()> {
+        if page_idx >= self.size().div_ceil(PAGE_SIZE) {
+            return Err(errno!(EINVAL, "the offset is outside the VMO"));
+        }
+
+        let new_page = self.vmo.alloc_uninit(page_idx)?;
+        new_page
+            .writer()
+            .write_fallible(reader)
+            .map_err(|(err, _)| Error::from(err))?;
+
+        // `new_page` is not published yet, so locking it cannot block.
+        {
+            let locked_new = new_page.lock_guard();
+            locked_new.set_dirty();
+        }
+
+        self.insert_or_overwrite_full_page(page_idx, new_page)
+    }
+
+    /// Inserts an initialized, dirty full page into `XArray`, or copies its
+    /// contents infallibly into the resident page if another thread populated
+    /// `page_idx` first.
+    fn insert_or_overwrite_full_page(&self, page_idx: usize, new_page: CachePage) -> Result<()> {
+        loop {
+            let existing = {
+                let mut locked_pages = self.pages.lock();
+                if page_idx >= self.size().div_ceil(PAGE_SIZE) {
+                    return Err(errno!(EINVAL, "the offset is outside the VMO"));
+                }
+
+                let mut cursor = locked_pages.cursor_mut(page_idx as u64);
+                if let Some(page) = cursor.load() {
+                    page.metadata().mark_referenced();
+                    page.clone()
+                } else {
+                    cursor.store(new_page.clone());
+                    // Publish before releasing the `XArray` lock so removal cannot
+                    // cancel a page before it enters reclaim tracking.
+                    if self.is_reclaimable() {
+                        page_reclaim::publish(&new_page);
+                    }
+                    return Ok(());
+                }
+            };
+
+            let locked_existing = existing.lock();
+            if locked_existing.state().is_evicted() {
+                continue;
+            }
+            let written = locked_existing.writer().write(&mut new_page.reader());
+            debug_assert_eq!(written, PAGE_SIZE);
+            locked_existing.set_dirty();
+            return Ok(());
+        }
+    }
+
+    /// Stages a full-page write from `reader` into `scratch` before locking
+    /// `page`, preventing user page faults under `CachePage::LOCKED`.
+    fn write_resident_full_page(
+        &self,
+        page_idx: usize,
+        page: CachePage,
+        reader: &mut VmReader,
+        scratch: &Frame<()>,
+    ) -> Result<()> {
+        let (written_size, fault_err) = match scratch.writer().write_fallible(reader) {
+            Ok(written_size) => (written_size, None),
+            Err((err, written_size)) => (written_size, Some(err)),
+        };
+
+        if written_size == 0 {
+            return match fault_err {
+                Some(err) => Err(Error::from(err)),
+                None => Ok(()),
+            };
+        }
+
+        let locked_page = page.lock();
+        let state = locked_page.state();
+        if state.is_evicted() {
+            drop(locked_page);
+            if let Some(err) = fault_err {
+                return Err(Error::from(err));
+            }
+            let new_page = self.vmo.alloc_uninit(page_idx)?;
+            let mut src = scratch.reader();
+            src.limit(PAGE_SIZE);
+            let copied = new_page.writer().write(&mut src);
+            debug_assert_eq!(copied, PAGE_SIZE);
+            {
+                let locked_new = new_page.lock_guard();
+                locked_new.set_dirty();
+            }
+            return self.insert_or_overwrite_full_page(page_idx, new_page);
+        }
+
+        if let Some(err) = fault_err {
+            // If the page is not initialized, keep it as it is on a partial write.
+            if !state.is_uninit() {
+                let mut src = scratch.reader();
+                src.limit(written_size);
+                let copied = locked_page.writer().write(&mut src);
+                debug_assert_eq!(copied, written_size);
+                locked_page.set_dirty();
+            }
+            return Err(Error::from(err));
+        }
+
+        let mut src = scratch.reader();
+        src.limit(written_size);
+        let copied = locked_page.writer().write(&mut src);
+        debug_assert_eq!(copied, written_size);
+        locked_page.set_dirty();
+        Ok(())
+    }
+
+    /// Stages a partial-page write into `scratch` before committing and locking
+    /// the target page, keeping user page faults outside `CachePage::LOCKED`.
+    fn write_partial_page(
+        &self,
+        page_idx: usize,
+        page_offset: usize,
+        write_len: usize,
+        reader: &mut VmReader,
+        scratch: &Frame<()>,
+    ) -> Result<()> {
+        let mut scratch_writer = scratch.writer();
+        scratch_writer.limit(write_len);
+        let (written_size, fault_err) = match scratch_writer.write_fallible(reader) {
+            Ok(written_size) => (written_size, None),
+            Err((err, written_size)) => (written_size, Some(err)),
+        };
+
+        if written_size == 0 {
+            return match fault_err {
+                Some(err) => Err(Error::from(err)),
+                None => Ok(()),
+            };
+        }
+
+        loop {
+            let page = self.commit_on_internal(page_idx, CommitMode::Read)?;
+            let locked_page = page.lock();
+            if locked_page.state().is_evicted() {
+                continue;
+            }
+            let mut src = scratch.reader();
+            src.limit(written_size);
+            let copied = locked_page.writer().skip(page_offset).write(&mut src);
+            debug_assert_eq!(copied, written_size);
+            locked_page.set_dirty();
+            return match fault_err {
+                Some(err) => Err(Error::from(err)),
+                None => Ok(()),
+            };
+        }
     }
 
     /// Writes back dirty pages in the specified byte range to the backend storage.

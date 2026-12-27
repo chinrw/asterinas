@@ -36,7 +36,7 @@ impl BackedVmo<'_> {
         !self.flags.intersects(VmoFlags::DMA | VmoFlags::CONTIGUOUS)
     }
 
-    /// Attempts to remove an unmapped, initialized, clean candidate without waiting.
+    /// Attempts to remove an unmapped, clean (or idle uninitialized) candidate without waiting.
     ///
     /// Lock order is rmap, page, XArray, then reclaim queues. The scanner must
     /// release the queue lock before entering here. Keeping rmap locked through
@@ -51,18 +51,21 @@ impl BackedVmo<'_> {
         let Some(locked_page) = page.try_lock_guard() else {
             return ReclaimResult::Busy;
         };
-        if locked_page.state().is_evicted() {
+        let state = locked_page.state();
+        if state.is_evicted() {
             return ReclaimResult::Stale;
         }
         if !self.is_reclaimable()
-            || !locked_page.state().is_up_to_date()
+            || !(state.is_up_to_date() || state.is_uninit())
             || locked_page.is_writing_back()
         {
             return ReclaimResult::Busy;
         }
 
         let index = page.metadata().index();
-        if rmap.covers_offset(index * PAGE_SIZE) {
+        // Uninitialized pages cannot be mapped into user page tables, so a
+        // mapping covering `index` must not pin an orphaned uninitialized frame.
+        if state.is_up_to_date() && rmap.covers_offset(index * PAGE_SIZE) {
             return ReclaimResult::Mapped;
         }
         if page.metadata().take_referenced() {
