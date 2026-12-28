@@ -204,7 +204,7 @@ RUN ln -s /usr/local/share/aster-nix/tools/dev_env/install-aster-nix-pkg /usr/lo
 # Symlink each tool's `bin/*` entries into `/usr/local/bin` so multi-binary
 # packages (e.g., `cargo-objcopy`, `rust-objcopy`) are on `PATH`;
 # `cp --symbolic-link` fails the build on name collisions or an empty `bin/`.
-# Run `--gc` on the last install in this layer because a later layer cannot
+# Drop build derivations and run GC in this layer because a later layer cannot
 # reclaim build dependencies already committed here.
 RUN --mount=type=cache,target=/root/.cache/nix <<'EOF'
 set -eu
@@ -213,7 +213,8 @@ for tool in cargo-binutils cargo-expand cargo-udeps lychee mdbook mdbook-mermaid
     cp --symbolic-link "/usr/local/$tool/bin/"* /usr/local/bin/
 done
 install-aster-nix-pkg rustsbi /usr/local/rustsbi
-install-aster-nix-pkg --gc qemu /usr/local/qemu
+install-aster-nix-pkg qemu /usr/local/qemu
+nix-store --gc --option keep-derivations false
 ln -s /usr/local/rustsbi/share/rustsbi /usr/local/share/rustsbi
 EOF
 ENV PATH="/usr/local/qemu/bin:${PATH}"
