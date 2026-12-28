@@ -107,7 +107,7 @@ jobs:
           git archive HEAD | tar -x -C "$tmp"
           cd "$tmp"
           # Reuse a different lychee version from an already locked input.
-          sed -i '/^        typos = /a\        lychee = nixpkgs-typos.legacyPackages.${pkgs.stdenv.hostPlatform.system}.lychee;' flake.nix
+          sed -i '/typos = nixpkgs-typos\.legacyPackages\.\${system}\.typos;/a\              lychee = nixpkgs-typos.legacyPackages.${system}.lychee;' flake.nix
           if [[ '${{ matrix.env }}' == shell ]]; then
             nix develop --accept-flake-config --no-update-lock-file --ignore-environment --keep HOME \
               --command bash -ec 'lychee --version; realpath "$(command -v lychee)"' > "$pinlog"
