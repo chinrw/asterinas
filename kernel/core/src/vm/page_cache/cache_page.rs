@@ -9,7 +9,7 @@ use core::{
 use atomic_integer_wrapper::define_atomic_version_of_integer_like_type;
 use ostd::{
     impl_untyped_frame_meta_for,
-    mm::{Frame, HasPaddr, frame::linked_list::Link},
+    mm::{Frame, HasPaddr, UFrame, frame::linked_list::Link},
     sync::WaitQueue,
 };
 
@@ -129,6 +129,11 @@ impl PageFlags {
 
 /// A page in the page cache.
 pub(crate) type CachePage = Frame<Link<CachePageMeta>>;
+
+/// Returns whether `frame` is a page-cache frame rather than an anonymous or COW frame.
+pub(in crate::vm) fn is_cache_page(frame: &UFrame) -> bool {
+    (frame.dyn_meta() as &dyn Any).is::<Link<CachePageMeta>>()
+}
 
 /// Metadata for a page in the page cache.
 #[derive(Debug)]

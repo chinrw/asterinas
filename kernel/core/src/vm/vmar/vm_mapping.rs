@@ -31,7 +31,9 @@ use crate::{
     prelude::*,
     process::LockedHeap,
     vm::{
-        page_cache::{CachePage, CachePageExt, Vmo, VmoCommitError, VmoHandle, VmoMapMode},
+        page_cache::{
+            CachePage, CachePageExt, Vmo, VmoCommitError, VmoHandle, VmoMapMode, is_cache_page,
+        },
         perms::VmPerms,
     },
 };
@@ -516,10 +518,13 @@ impl VmMapping {
                         continue 'retry;
                     }
 
-                    // If the forked child or parent immediately unmaps the page after
-                    // the fork without accessing it, we are the only reference to the
-                    // frame. We can directly map the frame as writable without copying.
-                    let only_reference = frame.reference_count() == 1;
+                    // If the forked child or parent immediately unmaps an anonymous or
+                    // already-COWed page after the fork without accessing it, we are the
+                    // only reference to the frame and can map it writable without copying.
+                    // File-backed cache pages must still COW: a concurrent decommit may
+                    // drop the cache reference right before reverse-mapping unmap checks
+                    // `is_cache_page`, so reusing the cache frame would lose private writes.
+                    let only_reference = !is_cache_page(&frame) && frame.reference_count() == 1;
 
                     let new_flags = PageFlags::W | PageFlags::ACCESSED | PageFlags::DIRTY;
 

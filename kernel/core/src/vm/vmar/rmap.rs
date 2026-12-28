@@ -5,11 +5,14 @@ use core::ops::Range;
 
 use keyable_arc::KeyableWeak;
 use ostd::{
-    mm::{PAGE_SIZE, PageFlags, Vaddr, tlb::TlbFlushOp},
+    mm::{PAGE_SIZE, PageFlags, Vaddr, tlb::TlbFlushOp, vm_space::VmQueriedItem},
     task::disable_preempt,
 };
 
-use crate::vm::vmar::{MmapMode, RssType, Vmar, vmar_impls::RssDelta};
+use crate::vm::{
+    page_cache::is_cache_page,
+    vmar::{MmapMode, RssType, Vmar, vmar_impls::RssDelta},
+};
 
 /// Reverse mappings from a [`Vmo`] to [`Vmar`]s.
 ///
@@ -79,12 +82,16 @@ impl Rmap {
             .any(|entry| offset >= entry.offset && offset - entry.offset < entry.size)
     }
 
-    /// Iterates over shared reverse mappings and unmaps the given offset range.
+    /// Unmaps file-backed page-cache frames in `offset` across shared and private mappings.
+    ///
+    /// Shared mappings are unmapped across the full overlapping range. Private
+    /// mappings unmap only non-COW page-cache frames and preserve private COW
+    /// copies (including read-only or fork-shared anonymous frames).
     ///
     /// # Panics
     ///
-    /// This method may panic if the offset range is not aligned to the page boundary.
-    pub(crate) fn unmap_shared(&mut self, offset: Range<usize>) {
+    /// This method may panic if `offset` is not aligned to the page boundary.
+    pub(crate) fn unmap_file_backed(&mut self, offset: Range<usize>) {
         debug_assert!(offset.start.is_multiple_of(PAGE_SIZE));
         debug_assert!(offset.end.is_multiple_of(PAGE_SIZE));
 
@@ -96,9 +103,6 @@ impl Rmap {
             let mut rss_delta = RssDelta::new(&vmar);
 
             for entry in entries {
-                if !entry.map_mode.is_shared() {
-                    continue;
-                }
                 let vmo_range =
                     entry.offset.max(offset.start)..(entry.offset + entry.size).min(offset.end);
                 if vmo_range.is_empty() {
@@ -113,12 +117,35 @@ impl Rmap {
                     .vm_space()
                     .cursor_mut(&preempt_guard, &addr_range)
                     .unwrap();
-                rss_delta.add(
-                    RssType::File,
-                    -(cursor_mut.unmap(addr_range.len()) as isize),
-                );
-                cursor_mut.flusher().dispatch_tlb_flush();
-                cursor_mut.flusher().sync_tlb_flush();
+                let mut unmapped_pages = 0usize;
+                if entry.map_mode.is_shared() {
+                    unmapped_pages = cursor_mut.unmap(addr_range.len());
+                } else {
+                    while cursor_mut.virt_addr() < addr_range.end {
+                        let remaining = addr_range.end - cursor_mut.virt_addr();
+                        if cursor_mut.find_next(remaining).is_none() {
+                            break;
+                        }
+                        let (va_range, item) = cursor_mut.query().unwrap();
+                        let next_va = va_range.end.min(addr_range.end);
+                        let should_unmap = matches!(
+                            item,
+                            Some(VmQueriedItem::MappedRam { frame, .. }) if is_cache_page(&frame)
+                        );
+                        if should_unmap {
+                            unmapped_pages += cursor_mut.unmap(next_va - va_range.start);
+                        } else if next_va < addr_range.end {
+                            cursor_mut.jump(next_va).unwrap();
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                if unmapped_pages > 0 {
+                    rss_delta.add(RssType::File, -(unmapped_pages as isize));
+                    cursor_mut.flusher().dispatch_tlb_flush();
+                    cursor_mut.flusher().sync_tlb_flush();
+                }
             }
 
             true

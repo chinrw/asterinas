@@ -11,6 +11,7 @@
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -240,6 +241,62 @@ FN_TEST(punch_hole_boundaries)
 	}
 
 	TEST_SUCC(close(fd));
+}
+END_TEST()
+
+FN_TEST(punch_hole_invalidates_non_cow_private_mapping)
+{
+	const size_t page_size = 4096;
+	const size_t map_size = page_size * 2;
+	unsigned char init_data[8192];
+
+	memset(init_data, 0xaa, page_size);
+	memset(init_data + page_size, 0xbb, page_size);
+
+	int fds[2];
+	fds[0] = TEST_SUCC(open("/tmp/ramfs_fallocate", O_RDWR | O_TRUNC));
+	fds[1] = TEST_SUCC(memfd_create("ramfs_punch_private", 0));
+
+	for (int i = 0; i < 2; i++) {
+		int fd = fds[i];
+		TEST_SUCC(ftruncate(fd, 0));
+		TEST_RES(pwrite(fd, init_data, map_size, 0),
+			 _ret == (ssize_t)map_size);
+
+		unsigned char *priv =
+			TEST_RES(mmap(NULL, map_size, PROT_READ | PROT_WRITE,
+				      MAP_PRIVATE, fd, 0),
+				 _ret != MAP_FAILED);
+
+		// Fault page 0 read-only (shared with page cache) and COW page 1.
+		volatile unsigned char p0 = priv[0];
+		TEST_RES(p0, _ret == 0xaa);
+		priv[page_size] = 0xcc;
+		// Drop write permission on the COWed page and share it across fork() to
+		// confirm punch-hole preserves anonymous COW pages even when read-only.
+		TEST_SUCC(mprotect(priv + page_size, page_size, PROT_READ));
+
+		pid_t child = TEST_SUCC(fork());
+		if (child == 0) {
+			int ok = (priv[0] == 0xaa && priv[page_size] == 0xcc);
+			_exit(ok ? 0 : 1);
+		}
+		int status = 0;
+		TEST_RES(waitpid(child, &status, 0),
+			 _ret == child && WIFEXITED(status) &&
+				 WEXITSTATUS(status) == 0);
+
+		TEST_SUCC(fallocate(fd,
+				    FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE,
+				    0, map_size));
+
+		// Non-COW page 0 must observe the punched zeros; COWed page 1 stays intact.
+		TEST_RES(priv[0], _ret == 0x00);
+		TEST_RES(priv[page_size], _ret == 0xcc);
+
+		TEST_SUCC(munmap(priv, map_size));
+		TEST_SUCC(close(fd));
+	}
 }
 END_TEST()
 
