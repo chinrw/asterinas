@@ -36,11 +36,19 @@
         "x86_64-linux"
         "aarch64-linux"
       ];
+      # Override pinned host tools in `pkgsFor` (not `overlays.default`) so both
+      # `devShells` and `nix build .#<tool>` resolve the same package set without
+      # changing external overlay consumers.
       pkgsFor = nixpkgs.lib.genAttrs systems (
         system:
         import nixpkgs {
           inherit system;
-          overlays = [ self.overlays.default ];
+          overlays = [
+            self.overlays.default
+            (_: _: {
+              typos = nixpkgs-typos.legacyPackages.${system}.typos;
+            })
+          ];
         }
       );
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f pkgsFor.${system});
@@ -51,17 +59,11 @@
         import ./tools/dev_env/nix/overlay.nix
       );
 
-      # Match `nix build`'s `packages`-before-`legacyPackages` lookup so pinning a
-      # tool in `packages` updates both the OSDK image and the dev shell.
       devShells = forAllSystems (pkgs: {
-        default = pkgs.lib.callPackageWith (
-          pkgs // self.packages.${pkgs.stdenv.hostPlatform.system}
-        ) ./tools/dev_env/nix/devshell.nix { };
+        default = pkgs.callPackage ./tools/dev_env/nix/devshell.nix { };
       });
 
       packages = forAllSystems (pkgs: {
-        typos = nixpkgs-typos.legacyPackages.${pkgs.stdenv.hostPlatform.system}.typos;
-
         qemu = pkgs.asterinas-qemu;
         grub = pkgs.asterinas-grub;
         ovmf = pkgs.asterinas-ovmf;
@@ -71,8 +73,8 @@
         gvisor-syscall-tests = pkgs.pkgsCross.gnu64.callPackage ./test/initramfs/nix/conformance/gvisor { };
       });
 
-      # Expose the overlaid nixpkgs so `nix build .#<tool>` (used by the OSDK image)
-      # can resolve unpinned tools by name.
+      # Expose the shared package set so `nix build .#<tool>` (used by the OSDK image)
+      # resolves tools from the same pinned set as `devShells`.
       legacyPackages = pkgsFor;
     };
 }

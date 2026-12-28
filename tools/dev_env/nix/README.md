@@ -7,9 +7,8 @@ If you only want to use the shell, read
 ## File organization
 
 - The root [`flake.nix`](../../../flake.nix) declares the inputs
-  and exports the development shells, custom and pinned packages
-  (such as the boot stack, vDSO files, and `typos`),
-  and the overlaid `nixpkgs` (`legacyPackages`) for `x86_64-linux` and `aarch64-linux`.
+  and exports the development shells, boot-stack packages, vDSO files,
+  and the shared package set (`legacyPackages`) for `x86_64-linux` and `aarch64-linux`.
 - [`overlay.nix`](overlay.nix) assembles the Rust toolchain, the vDSO source,
   and the project-specific packages into a nixpkgs overlay.
 - [`devshell.nix`](devshell.nix) selects the host tools
@@ -77,9 +76,9 @@ so update the lock itself to test a nixpkgs change across all entry points.
 The OSDK Docker image and the development shell share the versions of
 `cargo-binutils`, `cargo-expand`, `cargo-udeps`, `lychee`, `mdbook`, `mdbook-mermaid`, and `typos`,
 while maintaining their own tool lists.
-Unpinned tools follow the main `nixpkgs` input (`legacyPackages`);
-adding an entry under the same name in `packages` overrides both environments,
-and removing it restores the main `nixpkgs` version.
+Unpinned tools follow the main `nixpkgs` input;
+to pin a host tool for both environments, override it in `pkgsFor` in [`flake.nix`](../../../flake.nix)
+(outside `overlays.default`), and remove the override to follow the main input again.
 Rebuild the Docker image chain after adding, changing, or removing a pin.
 
 Both environments pin `typos` to 1.39.0 through the `nixpkgs-typos` input,
@@ -88,7 +87,7 @@ on valid repository identifiers (such as `msg_controllen` and `CMO`).
 To update `typos`, change the `nixpkgs-typos` revision in [`flake.nix`](../../../flake.nix),
 run `nix flake update nixpkgs-typos`, and rebuild the Docker image chain.
 Once the main input's `typos` passes on this repository (either upstream or via `.typos.toml`),
-remove `nixpkgs-typos` and `packages.typos`, run `nix flake lock`,
+remove `nixpkgs-typos` and its `typos` override in `pkgsFor`, run `nix flake lock`,
 and rebuild the Docker image chain.
 
 The shell omits klint, because no build or check target invokes it.

@@ -20,6 +20,7 @@ In the OSDK Docker image, run the shared Rust tools by name,
 not by a path under `/root/.cargo/bin`.
 The preinstalled copies do not appear in `cargo install --list`,
 and `cargo uninstall` cannot remove them.
-If you install your own copy, it takes precedence until you uninstall it.
+If you install your own copy, it takes precedence until you uninstall it
+(run `hash -r` or open a new shell if an existing Bash session cached the previous path).
 The Nix shell prefers its own tools
 but still finds other Cargo subcommands such as `cargo osdk`.
