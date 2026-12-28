@@ -76,19 +76,19 @@ so update the lock itself to test a nixpkgs change across all entry points.
 The OSDK Docker image and the development shell share the versions of
 `cargo-binutils`, `cargo-expand`, `cargo-udeps`, `lychee`, `mdbook`, `mdbook-mermaid`, and `typos`,
 while maintaining their own tool lists.
-Unpinned tools follow the main `nixpkgs` input;
-to pin a host tool for both environments, override it in `pkgsFor` in [`flake.nix`](../../../flake.nix)
-(outside `overlays.default`), and remove the override to follow the main input again.
+Unpinned tools follow the main `nixpkgs` input.
+To pin a host tool for both environments, override it in `pkgsFor` in [`flake.nix`](../../../flake.nix);
+keep the override out of `overlays.default` so it does not affect external users of the overlay,
+and remove the override to follow the main input again.
 Rebuild the Docker image chain after adding, changing, or removing a pin.
 
 Both environments pin `typos` to 1.39.0 through the `nixpkgs-typos` input,
 because the newer version in the main `nixpkgs` input reports false positives
 on valid repository identifiers (such as `msg_controllen` and `CMO`).
-To update `typos`, change the `nixpkgs-typos` revision in [`flake.nix`](../../../flake.nix),
-run `nix flake update nixpkgs-typos`, and rebuild the Docker image chain.
+To update `typos`, change the `nixpkgs-typos` revision in [`flake.nix`](../../../flake.nix)
+and run `nix flake update nixpkgs-typos`.
 Once the main input's `typos` passes on this repository (either upstream or via `.typos.toml`),
-remove `nixpkgs-typos` and its `typos` override in `pkgsFor`, run `nix flake lock`,
-and rebuild the Docker image chain.
+remove `nixpkgs-typos` and its `typos` override in `pkgsFor` and run `nix flake lock`.
 
 The shell omits klint, because no build or check target invokes it.
 
@@ -101,7 +101,7 @@ Downstream Dockerfiles and container shells can run
 `install-aster-nix-pkg [--gc] <package> <dest>`
 to install packages accepted by `nix build .#<package>`
 (such as `qemu`, `vdso`, or `cargo-binutils`) from that image copy;
-packages that read files outside `/usr/local/share/aster-nix`
+packages that depend on repository files omitted from the image
 (such as `gvisor-syscall-tests`) are unavailable.
 The script pins each output under `/nix/var/nix/gcroots/` and links `<dest>` to it
 without modifying `PATH`;

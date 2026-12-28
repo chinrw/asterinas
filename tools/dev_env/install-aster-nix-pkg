@@ -15,7 +15,7 @@ Usage:
 
 Arguments:
   <package>   Flake package name for 'nix build .#<package>' (e.g., qemu, cargo-binutils).
-  <dest>      Link to create, replacing any existing file or symlink.
+  <dest>      Destination path linked to the installed package.
 
 Options:
   --gc        Run 'nix-store --gc' after installing the package.

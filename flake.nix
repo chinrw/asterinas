@@ -15,8 +15,7 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
-    # Pin `typos` to 1.39.0 because the newer version in `nixpkgs` reports
-    # false positives on valid repo identifiers (such as `msg_controllen` and `CMO`).
+    # Nixpkgs revision providing `typos` 1.39.0.
     nixpkgs-typos.url = "github:NixOS/nixpkgs/c5ae371f1a6a7fd27823bc500d9390b38c05fa55";
     rust-overlay = {
       url = "github:oxalica/rust-overlay";
@@ -46,6 +45,8 @@
           overlays = [
             self.overlays.default
             (_: _: {
+              # Pin `typos` to 1.39.0 because the newer version in `nixpkgs` reports
+              # false positives on valid repo identifiers (such as `msg_controllen` and `CMO`).
               typos = nixpkgs-typos.legacyPackages.${system}.typos;
             })
           ];
