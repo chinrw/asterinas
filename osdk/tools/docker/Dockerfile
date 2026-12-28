@@ -202,8 +202,9 @@ RUN ln -s /usr/local/share/aster-nix/tools/dev_env/install-aster-nix-pkg /usr/lo
 
 # Install the shared host tools, RustSBI, and QEMU from the flake.
 # Symlink each tool's `bin/*` entries into `/usr/local/bin` so multi-binary
-# packages (e.g., `cargo-objcopy`, `rust-objcopy`) are on `PATH`;
-# `cp --symbolic-link` fails the build on name collisions or an empty `bin/`.
+# packages (e.g., `cargo-objcopy`, `rust-objcopy`) are on `PATH`.
+# Use `cp --symbolic-link` to avoid overwriting existing commands or leaving
+# a broken `*` symlink when `bin/` is empty.
 # Drop build derivations and run GC in this layer because a later layer cannot
 # reclaim build dependencies already committed here.
 RUN --mount=type=cache,target=/root/.cache/nix <<'EOF'
