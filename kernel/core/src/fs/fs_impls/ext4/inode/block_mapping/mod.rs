@@ -8,10 +8,11 @@
 //! Callers use one interface for classic block pointers and EXT4 extents.
 //!
 //! Page-cache I/O releases the mapping lock before data BIO submission.
-//! Direct-I/O range iteration keeps a read guard while its mapping plan is
-//! consumed, giving both mapping formats the same stable-iteration behavior.
+//! Direct I/O also releases the mapping read lock before waiting on data BIOs
+//! or copying to or from user memory, so user page faults cannot invert lock
+//! order against page-cache writeback.
 //! The inode lock remains responsible for coordinating mapping changes with
-//! inode size and metadata updates.
+//! inode size and metadata updates and pinning mapped blocks during direct I/O.
 
 #![short_vis_path::add(inode)]
 

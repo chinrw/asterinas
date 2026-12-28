@@ -379,12 +379,17 @@ impl InodeInner {
             let stop = current
                 .saturating_add(DIRECT_READ_WINDOW_BLOCKS)
                 .min(iblock_end);
-            let mut ranges = self.block_manager()?.iter_io_ranges(current..stop)?;
             let mut batch = IoBatch::new();
             let mut plan = Vec::new();
             // Copy data only after the complete plan has been submitted and
             // every queued request has finished successfully.
+            //
+            // Release the mapping read lock before waiting on BIOs or copying
+            // into user memory so a page fault on a shared mapping of the same
+            // inode cannot invert lock order against page-cache writeback
+            // acquiring the mapping write lock under page locks.
             utils::submit_and_wait(&mut batch, |batch| {
+                let mut ranges = self.block_manager()?.iter_io_ranges(current..stop)?;
                 while let Some(range) = ranges.next()? {
                     match range.backing {
                         Backing::Written { physical_start } => {
@@ -438,47 +443,53 @@ impl InodeInner {
             .map_err(|_| errno!(EINVAL, "logical block number overflow"))?;
         let iblock_end = Iblock::try_from(end.div_ceil(BLOCK_SIZE))
             .map_err(|_| errno!(EINVAL, "logical block number overflow"))?;
-        let iblock_range = iblock_start..iblock_end;
         let mapping = self.block_manager()?;
-        let mut range_iter = mapping.iter_io_ranges(iblock_range)?;
-
-        let mut io_batch = PendingDirectWrites::new();
-        let mut pending_blocks = 0;
+        let mut current = iblock_start;
         let mut has_unwritten = false;
-        while let Some(range) = range_iter.next()? {
-            has_unwritten |= matches!(range.backing, Backing::Unwritten { .. });
-            match range.backing {
-                Backing::Written { physical_start } | Backing::Unwritten { physical_start } => {
-                    let mut bid = physical_start;
-                    let physical_end = physical_start + range.logical.len() as u32;
-                    while bid < physical_end {
-                        let blocks = (physical_end - bid)
-                            .min(DIRECT_BIO_BLOCKS)
-                            .min(DIRECT_WRITE_WINDOW_BLOCKS - pending_blocks);
-                        let segment = BioSegment::alloc(blocks as usize, BioDirection::ToDevice);
-                        segment.writer()?.write_fallible(reader)?;
-                        fs.write_blocks_async(bid, segment, None, &mut io_batch)?;
-                        bid += blocks;
-                        pending_blocks += blocks;
-                        if pending_blocks == DIRECT_WRITE_WINDOW_BLOCKS {
-                            io_batch.finish()?;
-                            io_batch = PendingDirectWrites::new();
-                            pending_blocks = 0;
+        while current < iblock_end {
+            let stop = current
+                .saturating_add(DIRECT_WRITE_WINDOW_BLOCKS)
+                .min(iblock_end);
+            let mut window_runs = Vec::new();
+            // Snapshot one window's physical runs and release the mapping read
+            // lock before copying from user memory or waiting on BIOs so a user
+            // page fault cannot invert lock order against page-cache writeback.
+            {
+                let mut range_iter = mapping.iter_io_ranges(current..stop)?;
+                while let Some(range) = range_iter.next()? {
+                    has_unwritten |= matches!(range.backing, Backing::Unwritten { .. });
+                    match range.backing {
+                        Backing::Written { physical_start }
+                        | Backing::Unwritten { physical_start } => {
+                            window_runs.push((physical_start, range.logical.len() as u32));
+                        }
+                        Backing::Hole => {
+                            // `allocate_range_blocks` must provide backing for this range.
+                            // New extents remain unwritten until `mark_direct_written`
+                            // publishes them after successful data I/O.
+                            return Err(errno!(EIO, "unexpected hole in direct write path"));
                         }
                     }
                 }
-                Backing::Hole => {
-                    // `allocate_range_blocks` must provide backing for this range.
-                    // New extents remain unwritten until `mark_direct_written`
-                    // publishes them after successful data I/O.
-                    return Err(errno!(EIO, "unexpected hole in direct write path"));
+            }
+
+            let mut io_batch = PendingDirectWrites::new();
+            for (physical_start, len) in window_runs {
+                let mut bid = physical_start;
+                let physical_end = physical_start + len;
+                while bid < physical_end {
+                    let blocks = (physical_end - bid).min(DIRECT_BIO_BLOCKS);
+                    let segment = BioSegment::alloc(blocks as usize, BioDirection::ToDevice);
+                    segment.writer()?.write_fallible(reader)?;
+                    fs.write_blocks_async(bid, segment, None, &mut io_batch)?;
+                    bid += blocks;
                 }
             }
+
+            io_batch.finish()?;
+            current = stop;
         }
 
-        io_batch.finish()?;
-        // Conversion needs the mapping write lock after all data I/O succeeds.
-        drop(range_iter);
         if has_unwritten {
             mapping.mark_direct_written(iblock_start as usize, iblock_end as usize)?;
         }
