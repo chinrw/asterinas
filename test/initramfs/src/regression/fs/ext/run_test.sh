@@ -70,6 +70,7 @@ run_ext_suite() {
     test_truncate_large /ext-test matrix_big_file.txt
     run_test_list "$suite_name"
     SYNC_TEST_ROOT=/ext-test ./fdatasync/fdatasync
+    TEST_TMPDIR=/ext-test ./rename/concurrent_cycle
     EXT_REMOUNT_PHASE=prepare ./ext/remount
     umount /ext-test
     sync
