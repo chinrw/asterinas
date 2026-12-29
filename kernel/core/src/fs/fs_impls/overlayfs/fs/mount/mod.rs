@@ -44,7 +44,10 @@ use crate::{
     fs::{
         fs_impls::overlayfs::inode::{InodeCache, WhiteoutCache},
         pseudofs::AnonDeviceId,
-        vfs::{file_system::FsEventSubscriberStats, registry::FsCreationCtx},
+        vfs::{
+            file_system::{FsEventSubscriberStats, VfsRenameLock},
+            registry::FsCreationCtx,
+        },
     },
     prelude::*,
 };
@@ -173,6 +176,7 @@ impl OverlayFs {
             inodes,
             rename_lock: Mutex::new(()),
             fs_event_stats: FsEventSubscriberStats::new(),
+            vfs_rename_lock: VfsRenameLock::new(),
             self_weak: weak.clone(),
         });
         Ok(overlay_fs)

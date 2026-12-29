@@ -32,7 +32,7 @@ use crate::{
         exfat::{constants::*, inode::Ino},
         file::SyncMode,
         vfs::{
-            file_system::{FileSystem, FsEventSubscriberStats, SuperBlock},
+            file_system::{FileSystem, FsEventSubscriberStats, SuperBlock, VfsRenameLock},
             inode::Inode,
             registry::{FsCache, FsCreationCtx, FsProperties, FsType},
         },
@@ -67,6 +67,7 @@ pub(crate) struct ExfatFs {
     mutex: Mutex<()>,
 
     fs_event_subscriber_stats: FsEventSubscriberStats,
+    vfs_rename_lock: VfsRenameLock,
 }
 
 const FAT_LRU_CACHE_SIZE: usize = 1024;
@@ -97,6 +98,7 @@ impl ExfatFs {
             fs_error_record,
             mutex: Mutex::new(()),
             fs_event_subscriber_stats: FsEventSubscriberStats::new(),
+            vfs_rename_lock: VfsRenameLock::new(),
         });
 
         // TODO: if the main superblock is corrupted, should we load the backup?
@@ -459,6 +461,10 @@ impl FileSystem for ExfatFs {
 
     fn fs_event_subscriber_stats(&self) -> &FsEventSubscriberStats {
         &self.fs_event_subscriber_stats
+    }
+
+    fn vfs_rename_lock(&self) -> &VfsRenameLock {
+        &self.vfs_rename_lock
     }
 }
 

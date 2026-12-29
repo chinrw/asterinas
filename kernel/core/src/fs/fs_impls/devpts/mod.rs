@@ -16,7 +16,7 @@ use crate::{
         pseudofs::AnonDeviceId,
         utils::{DirEntryVecExt, DirentVisitor, NAME_MAX},
         vfs::{
-            file_system::{FileSystem, FsEventSubscriberStats, SuperBlock},
+            file_system::{FileSystem, FsEventSubscriberStats, SuperBlock, VfsRenameLock},
             inode::{
                 Extension, FileOps, Inode, Metadata, MknodType, RenameMode, RevalidationPolicy,
             },
@@ -53,6 +53,7 @@ pub(crate) struct DevPts {
     root: Arc<RootInode>,
     index_alloc: Mutex<IdAlloc>,
     fs_event_subscriber_stats: FsEventSubscriberStats,
+    vfs_rename_lock: VfsRenameLock,
     this: Weak<Self>,
 }
 
@@ -66,6 +67,7 @@ impl DevPts {
             root: RootInode::new(weak_self.clone(), &sb),
             index_alloc: Mutex::new(IdAlloc::with_capacity(MAX_PTY_NUM)),
             fs_event_subscriber_stats: FsEventSubscriberStats::new(),
+            vfs_rename_lock: VfsRenameLock::new(),
             this: weak_self.clone(),
         })
     }
@@ -126,6 +128,10 @@ impl FileSystem for DevPts {
 
     fn fs_event_subscriber_stats(&self) -> &FsEventSubscriberStats {
         &self.fs_event_subscriber_stats
+    }
+
+    fn vfs_rename_lock(&self) -> &VfsRenameLock {
+        &self.vfs_rename_lock
     }
 }
 

@@ -15,6 +15,7 @@ use crate::{
         file::{InodeMode, InodeType, Permission},
         utils::NAME_MAX,
         vfs::{
+            file_system::VfsRenameGuard,
             inode::{Inode, MknodType, RevalidationPolicy},
             inode_ext::InodeExt,
         },
@@ -147,61 +148,117 @@ struct DentryDirState {
     revalidation_policy: RevalidationPolicy,
 }
 
-/// The name and parent of a `Dentry`.
-enum NameAndParent {
-    /// A root or named `Dentry`:
-    /// `None` is the root (name `"/"`, no parent);
-    /// `Some` is a named child whose name and parent can change
-    /// (e.g. on `rename`).
-    Real(Option<RwLock<(String, Arc<Dentry>)>>),
-    /// An anonymous child:
-    /// a real parent directory,
-    /// but a fixed `"/"` name and never present in the parent's children cache.
-    Anonymous(Arc<Dentry>),
-    /// A pseudo `Dentry`;
-    /// the `fn` synthesizes its display name.
-    Pseudo(fn(&dyn Inode) -> String),
-}
+use name_and_parent::{NameAndParent, SetNameAndParentError};
 
-/// An error returned by [`NameAndParent::set`].
-#[derive(Debug)]
-struct SetNameAndParentError;
+mod name_and_parent {
+    use super::*;
 
-impl NameAndParent {
-    fn name(&self, inode: &dyn Inode) -> String {
-        match self {
-            NameAndParent::Real(name_and_parent) => match name_and_parent {
-                Some(name_and_parent) => name_and_parent.read().0.clone(),
-                None => String::from("/"),
-            },
-            NameAndParent::Anonymous(_) => String::from("/"),
-            NameAndParent::Pseudo(name_fn) => (name_fn)(inode),
-        }
+    /// The name and parent of a [`Dentry`].
+    ///
+    /// Kept in a private submodule so callers cannot mutate the parent link
+    /// without going through [`NameAndParent::reparent`] with a [`VfsRenameGuard`].
+    pub(super) struct NameAndParent(NameAndParentInner);
+
+    enum NameAndParentInner {
+        /// A root or named `Dentry`:
+        /// `None` is the root (name `"/"`, no parent);
+        /// `Some` is a named child whose name and parent can change
+        /// (e.g. on `rename`).
+        Real(Option<RwLock<(String, Arc<Dentry>)>>),
+        /// An anonymous child:
+        /// a real parent directory,
+        /// but a fixed `"/"` name and never present in the parent's children cache.
+        Anonymous(Arc<Dentry>),
+        /// A pseudo `Dentry`;
+        /// the `fn` synthesizes its display name.
+        Pseudo(fn(&dyn Inode) -> String),
     }
 
-    fn parent(&self) -> Option<Arc<Dentry>> {
-        match self {
-            NameAndParent::Real(Some(name_and_parent)) => Some(name_and_parent.read().1.clone()),
-            NameAndParent::Anonymous(parent) => Some(parent.clone()),
-            NameAndParent::Real(None) | NameAndParent::Pseudo(_) => None,
-        }
-    }
+    /// An error returned when mutating the name or parent of a non-named [`Dentry`].
+    #[derive(Debug)]
+    pub(super) struct SetNameAndParentError;
 
-    /// Sets the name and parent of the `Dentry`.
-    ///
-    /// # Errors
-    ///
-    /// Returns `SetNameAndParentError`
-    /// if the `Dentry` is a root, anonymous, or pseudo `Dentry`.
-    /// (Promoting an anonymous `Dentry` to a named one,
-    /// e.g. for `linkat(2)` on an `O_TMPFILE` file, is future work.)
-    fn set(&self, name: &str, parent: Arc<Dentry>) -> Result<(), SetNameAndParentError> {
-        if let NameAndParent::Real(Some(name_and_parent)) = self {
-            let mut name_and_parent = name_and_parent.write();
-            *name_and_parent = (String::from(name), parent);
-            Ok(())
-        } else {
-            Err(SetNameAndParentError)
+    impl NameAndParent {
+        pub(super) const fn new_root() -> Self {
+            Self(NameAndParentInner::Real(None))
+        }
+
+        pub(super) fn new_named(name_and_parent: (String, Arc<Dentry>)) -> Self {
+            Self(NameAndParentInner::Real(Some(RwLock::new(name_and_parent))))
+        }
+
+        pub(super) const fn new_anonymous(parent: Arc<Dentry>) -> Self {
+            Self(NameAndParentInner::Anonymous(parent))
+        }
+
+        pub(super) const fn new_pseudo(name_fn: fn(&dyn Inode) -> String) -> Self {
+            Self(NameAndParentInner::Pseudo(name_fn))
+        }
+
+        pub(super) fn is_pseudo(&self) -> bool {
+            matches!(self.0, NameAndParentInner::Pseudo(_))
+        }
+
+        pub(super) fn is_anonymous(&self) -> bool {
+            matches!(self.0, NameAndParentInner::Anonymous(_))
+        }
+
+        pub(super) fn name(&self, inode: &dyn Inode) -> String {
+            match &self.0 {
+                NameAndParentInner::Real(Some(name_and_parent)) => name_and_parent.read().0.clone(),
+                NameAndParentInner::Real(None) | NameAndParentInner::Anonymous(_) => {
+                    String::from("/")
+                }
+                NameAndParentInner::Pseudo(name_fn) => (name_fn)(inode),
+            }
+        }
+
+        pub(super) fn parent(&self) -> Option<Arc<Dentry>> {
+            match &self.0 {
+                NameAndParentInner::Real(Some(name_and_parent)) => {
+                    Some(name_and_parent.read().1.clone())
+                }
+                NameAndParentInner::Anonymous(parent) => Some(parent.clone()),
+                NameAndParentInner::Real(None) | NameAndParentInner::Pseudo(_) => None,
+            }
+        }
+
+        /// Sets the name of a named `Dentry` within its current parent directory.
+        ///
+        /// # Errors
+        ///
+        /// Returns [`SetNameAndParentError`]
+        /// if the `Dentry` is a root, anonymous, or pseudo `Dentry`.
+        pub(super) fn set_name(&self, name: &str) -> Result<(), SetNameAndParentError> {
+            if let NameAndParentInner::Real(Some(name_and_parent)) = &self.0 {
+                name_and_parent.write().0 = String::from(name);
+                Ok(())
+            } else {
+                Err(SetNameAndParentError)
+            }
+        }
+
+        /// Sets the name and parent of a named `Dentry` while holding the
+        /// filesystem's cross-directory rename lock.
+        ///
+        /// # Errors
+        ///
+        /// Returns [`SetNameAndParentError`]
+        /// if the `Dentry` is a root, anonymous, or pseudo `Dentry`.
+        /// (Promoting an anonymous `Dentry` to a named one,
+        /// e.g. for `linkat(2)` on an `O_TMPFILE` file, is future work.)
+        pub(super) fn reparent(
+            &self,
+            name: &str,
+            parent: Arc<Dentry>,
+            _rename_guard: &VfsRenameGuard<'_>,
+        ) -> Result<(), SetNameAndParentError> {
+            if let NameAndParentInner::Real(Some(name_and_parent)) = &self.0 {
+                *name_and_parent.write() = (String::from(name), parent);
+                Ok(())
+            } else {
+                Err(SetNameAndParentError)
+            }
         }
     }
 }
@@ -236,12 +293,10 @@ impl Dentry {
 
     fn new(inode: Arc<dyn Inode>, options: DentryOptions) -> Arc<Self> {
         let name_and_parent = match options {
-            DentryOptions::Root => NameAndParent::Real(None),
-            DentryOptions::Named(name_and_parent) => {
-                NameAndParent::Real(Some(RwLock::new(name_and_parent)))
-            }
-            DentryOptions::Anonymous { parent } => NameAndParent::Anonymous(parent),
-            DentryOptions::Pseudo(name_fn) => NameAndParent::Pseudo(name_fn),
+            DentryOptions::Root => NameAndParent::new_root(),
+            DentryOptions::Named(name_and_parent) => NameAndParent::new_named(name_and_parent),
+            DentryOptions::Anonymous { parent } => NameAndParent::new_anonymous(parent),
+            DentryOptions::Pseudo(name_fn) => NameAndParent::new_pseudo(name_fn),
         };
 
         let type_ = inode.type_();
@@ -263,12 +318,12 @@ impl Dentry {
     }
 
     pub(super) fn is_pseudo(&self) -> bool {
-        matches!(self.name_and_parent, NameAndParent::Pseudo(_))
+        self.name_and_parent.is_pseudo()
     }
 
     /// A mountpoint must have a unique key in its parent mount's child table.
     pub(super) fn check_mountable(&self) -> Result<()> {
-        if matches!(self.name_and_parent, NameAndParent::Anonymous(_)) {
+        if self.name_and_parent.is_anonymous() {
             return Err(errno!(ENOENT, "an anonymous dentry cannot be a mountpoint"));
         }
         Ok(())
@@ -291,6 +346,21 @@ impl Dentry {
     /// Returns `None` if it is a root or pseudo `Dentry`.
     pub(in crate::fs) fn parent(&self) -> Option<Arc<Self>> {
         self.name_and_parent.parent()
+    }
+
+    fn set_name(&self, name: &str) -> Result<(), SetNameAndParentError> {
+        self.name_and_parent.set_name(name)
+    }
+
+    fn reparent(
+        &self,
+        name: &str,
+        parent: Arc<Self>,
+        rename_guard: &VfsRenameGuard<'_>,
+    ) -> Result<(), SetNameAndParentError> {
+        debug_assert!(rename_guard.is_lock(self.inode.fs().vfs_rename_lock()));
+        debug_assert!(rename_guard.is_lock(parent.inode.fs().vfs_rename_lock()));
+        self.name_and_parent.reparent(name, parent, rename_guard)
     }
 
     fn this(&self) -> Arc<Self> {
@@ -857,96 +927,139 @@ impl DirDentry<'_> {
             match mode {
                 RenameMode::Replace | RenameMode::NoReplace => {
                     children.delete(old_name);
-                    old_dentry
-                        .name_and_parent
-                        .set(new_name, self.this())
-                        .unwrap();
+                    old_dentry.set_name(new_name).unwrap();
                     self.insert_positive_child(&mut children, new_name, old_dentry);
                 }
                 RenameMode::Exchange => {
                     let new_dentry = new_dentry.unwrap();
-                    old_dentry
-                        .name_and_parent
-                        .set(new_name, self.this())
-                        .unwrap();
-                    new_dentry
-                        .name_and_parent
-                        .set(old_name, self.this())
-                        .unwrap();
+                    old_dentry.set_name(new_name).unwrap();
+                    new_dentry.set_name(old_name).unwrap();
                     self.insert_positive_child(&mut children, new_name, old_dentry);
                     self.insert_positive_child(&mut children, old_name, new_dentry);
                 }
             }
         } else {
-            // The two are different dentries
-            let (mut old_children, mut new_children) =
-                write_lock_children_on_two_dentries(self, new_dir);
-
-            let old_dentry = self.resolve_child_for_rename(&mut old_children, old_name)?;
-            let old_inode = old_dentry.inode();
-            let new_dentry = match new_dir.resolve_child_for_rename(&mut new_children, new_name) {
-                Ok(new_dentry) => {
-                    if Arc::ptr_eq(old_inode, new_dentry.inode()) {
-                        return Ok(());
-                    }
-                    Some(new_dentry)
-                }
-                Err(e) if e.error() == Errno::ENOENT => None,
-                Err(e) => return Err(e),
-            };
-
-            Self::check_rename_mode(mode, new_dentry.as_ref())?;
-            Self::check_rename_cycle(mode, self, &old_dentry, new_dir, new_dentry.as_ref())?;
-
-            let replaced_inode = new_dentry.as_ref().map(|dentry| dentry.inode());
-
-            if self.has_sticky_bit()? {
-                self.check_sticky_bit_permission(old_inode)?;
-            }
-            if new_dir.has_sticky_bit()?
-                && let Some(replaced_inode) = replaced_inode
-            {
-                new_dir.check_sticky_bit_permission(replaced_inode)?;
-            }
-
-            if old_inode.type_() == InodeType::Dir {
-                old_inode.check_permission(Permission::MAY_WRITE)?;
-            }
-
-            if mode == RenameMode::Exchange
-                && let Some(replaced_inode) = &replaced_inode
-                && replaced_inode.type_() == InodeType::Dir
-            {
-                replaced_inode.check_permission(Permission::MAY_WRITE)?;
-            }
-
-            old_dir_inode.rename(&old_dentry, new_dir, new_name, replaced_inode, mode)?;
-
-            match mode {
-                RenameMode::Replace | RenameMode::NoReplace => {
-                    old_children.delete(old_name);
-                    old_dentry
-                        .name_and_parent
-                        .set(new_name, new_dir.this())
-                        .unwrap();
-                    new_dir.insert_positive_child(&mut new_children, new_name, old_dentry);
-                }
-                RenameMode::Exchange => {
-                    let new_dentry = new_dentry.unwrap();
-                    old_dentry
-                        .name_and_parent
-                        .set(new_name, new_dir.this())
-                        .unwrap();
-                    new_dentry
-                        .name_and_parent
-                        .set(old_name, self.this())
-                        .unwrap();
-                    new_dir.insert_positive_child(&mut new_children, new_name, old_dentry);
-                    self.insert_positive_child(&mut old_children, old_name, new_dentry);
-                }
-            }
+            let replaced_dentry =
+                self.rename_cross_dir(old_dir_inode, old_name, new_dir, new_name, mode)?;
+            // Reclaiming the displaced inode may require I/O, so release the locks first.
+            drop(replaced_dentry);
         }
         Ok(())
+    }
+
+    /// Renames across distinct parent directories and returns any displaced dentry
+    /// so the caller drops it outside the rename and directory locks.
+    fn rename_cross_dir(
+        &self,
+        old_dir_inode: &Arc<dyn Inode>,
+        old_name: &str,
+        new_dir: &DirDentry<'_>,
+        new_name: &str,
+        mode: RenameMode,
+    ) -> Result<Option<Arc<Dentry>>> {
+        let fs = old_dir_inode.fs();
+        debug_assert!(Arc::ptr_eq(&fs, &new_dir.inode().fs()));
+
+        let rename_guard = fs.vfs_rename_lock().lock();
+        let (mut old_children, mut new_children) =
+            self.write_lock_children_pair(new_dir, &rename_guard);
+
+        let old_dentry = self.resolve_child_for_rename(&mut old_children, old_name)?;
+        let old_inode = old_dentry.inode();
+        let new_dentry = match new_dir.resolve_child_for_rename(&mut new_children, new_name) {
+            Ok(new_dentry) => {
+                if Arc::ptr_eq(old_inode, new_dentry.inode()) {
+                    return Ok(None);
+                }
+                Some(new_dentry)
+            }
+            Err(e) if e.error() == Errno::ENOENT => None,
+            Err(e) => return Err(e),
+        };
+
+        Self::check_rename_mode(mode, new_dentry.as_ref())?;
+        Self::check_rename_cycle(
+            mode,
+            self,
+            &old_dentry,
+            new_dir,
+            new_dentry.as_ref(),
+            &rename_guard,
+        )?;
+
+        let replaced_inode = new_dentry.as_ref().map(|dentry| dentry.inode());
+
+        if self.has_sticky_bit()? {
+            self.check_sticky_bit_permission(old_inode)?;
+        }
+        if new_dir.has_sticky_bit()?
+            && let Some(replaced_inode) = replaced_inode
+        {
+            new_dir.check_sticky_bit_permission(replaced_inode)?;
+        }
+
+        if old_inode.type_() == InodeType::Dir {
+            old_inode.check_permission(Permission::MAY_WRITE)?;
+        }
+
+        if mode == RenameMode::Exchange
+            && let Some(replaced_inode) = &replaced_inode
+            && replaced_inode.type_() == InodeType::Dir
+        {
+            replaced_inode.check_permission(Permission::MAY_WRITE)?;
+        }
+
+        old_dir_inode.rename(&old_dentry, new_dir, new_name, replaced_inode, mode)?;
+
+        match mode {
+            RenameMode::Replace | RenameMode::NoReplace => {
+                old_children.delete(old_name);
+                old_dentry
+                    .reparent(new_name, new_dir.this(), &rename_guard)
+                    .unwrap();
+                new_dir.insert_positive_child(&mut new_children, new_name, old_dentry);
+                Ok(new_dentry)
+            }
+            RenameMode::Exchange => {
+                let new_dentry = new_dentry.unwrap();
+                old_dentry
+                    .reparent(new_name, new_dir.this(), &rename_guard)
+                    .unwrap();
+                new_dentry
+                    .reparent(old_name, self.this(), &rename_guard)
+                    .unwrap();
+                new_dir.insert_positive_child(&mut new_children, new_name, old_dentry);
+                self.insert_positive_child(&mut old_children, old_name, new_dentry);
+                Ok(None)
+            }
+        }
+    }
+
+    /// Locks both parent directories in ancestor-before-descendant order.
+    ///
+    /// The ancestor-first order matches recursive `Debug` formatting on [`Dentry`].
+    /// Borrowing `rename_guard` for `'a` keeps the filesystem rename lock held
+    /// while either directory guard remains live.
+    fn write_lock_children_pair<'a>(
+        &'a self,
+        new_dir: &'a DirDentry<'_>,
+        rename_guard: &'a VfsRenameGuard<'_>,
+    ) -> (
+        RwMutexWriteGuard<'a, DentryChildren>,
+        RwMutexWriteGuard<'a, DentryChildren>,
+    ) {
+        debug_assert!(rename_guard.is_lock(self.inode().fs().vfs_rename_lock()));
+        debug_assert!(rename_guard.is_lock(new_dir.inode().fs().vfs_rename_lock()));
+
+        if self.is_equal_or_descendant_of(&new_dir.this()) {
+            let new_children = new_dir.children.write();
+            let old_children = self.children.write();
+            (old_children, new_children)
+        } else {
+            let old_children = self.children.write();
+            let new_children = new_dir.children.write();
+            (old_children, new_children)
+        }
     }
 
     fn check_rename_cycle(
@@ -955,6 +1068,7 @@ impl DirDentry<'_> {
         old_dentry: &Arc<Dentry>,
         new_dir: &DirDentry<'_>,
         new_dentry: Option<&Arc<Dentry>>,
+        _rename_guard: &VfsRenameGuard<'_>,
     ) -> Result<()> {
         if old_dentry.type_() == InodeType::Dir && new_dir.is_equal_or_descendant_of(old_dentry) {
             return Err(errno!(EINVAL, "the new path is inside the old directory"));
@@ -1049,10 +1163,7 @@ impl DentryKey {
         // their keys would not be unique,
         // and they are never cached by a parent or used as a mountpoint.
         // See the [`DentryKey`] documentation for details.
-        debug_assert!(!matches!(
-            dentry.name_and_parent,
-            NameAndParent::Anonymous(_)
-        ));
+        debug_assert!(!dentry.name_and_parent.is_anonymous());
 
         let name = dentry.name();
         let parent = dentry.parent().unwrap_or_else(|| dentry.this());
@@ -1236,31 +1347,5 @@ impl Drop for DentryChildren {
             .count();
 
         NEGATIVE_ENTRY_COUNTER.fetch_sub(negative_count as u64, Ordering::Relaxed);
-    }
-}
-
-fn write_lock_children_on_two_dentries<'a>(
-    this: &'a DirDentry,
-    other: &'a DirDentry,
-) -> (
-    RwMutexWriteGuard<'a, DentryChildren>,
-    RwMutexWriteGuard<'a, DentryChildren>,
-) {
-    let this_key = this.key();
-    let other_key = other.key();
-    match this_key.cmp(&other_key) {
-        core::cmp::Ordering::Less => {
-            let this = this.children.write();
-            let other = other.children.write();
-            (this, other)
-        }
-        core::cmp::Ordering::Greater => {
-            let other = other.children.write();
-            let this = this.children.write();
-            (this, other)
-        }
-        core::cmp::Ordering::Equal => {
-            unreachable!("two distinct DirDentry's with identical DentryKey")
-        }
     }
 }

@@ -27,7 +27,7 @@ use crate::{
             real::{RealObject, RealObjectStack},
         },
         vfs::{
-            file_system::{FileSystem, FsEventSubscriberStats, FsFlags, SuperBlock},
+            file_system::{FileSystem, FsEventSubscriberStats, FsFlags, SuperBlock, VfsRenameLock},
             inode::Inode,
         },
     },
@@ -46,6 +46,11 @@ pub(super) struct OverlayFs {
     /// Serializes the moves that cross parents or compose or rewrite redirect records.
     rename_lock: Mutex<()>,
     fs_event_stats: FsEventSubscriberStats,
+    /// VFS-level lock for cross-directory renames on this mount, acquired before
+    /// `DirDentry::children` (distinct from the upper filesystem's lock and from
+    /// `rename_lock`, which sits below `DirDentry::children` and also covers
+    /// same-directory redirects and `link`).
+    vfs_rename_lock: VfsRenameLock,
     self_weak: Weak<OverlayFs>,
 }
 
@@ -205,5 +210,9 @@ impl FileSystem for OverlayFs {
 
     fn fs_event_subscriber_stats(&self) -> &FsEventSubscriberStats {
         &self.fs_event_stats
+    }
+
+    fn vfs_rename_lock(&self) -> &VfsRenameLock {
+        &self.vfs_rename_lock
     }
 }

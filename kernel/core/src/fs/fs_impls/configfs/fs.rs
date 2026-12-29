@@ -12,7 +12,7 @@ use crate::fs::{
     pseudofs::AnonDeviceId,
     utils::systree_inode::SysTreeInodeTy,
     vfs::{
-        file_system::{FileSystem, FsEventSubscriberStats, SuperBlock},
+        file_system::{FileSystem, FsEventSubscriberStats, SuperBlock, VfsRenameLock},
         inode::Inode,
         registry::{FsCreationCtx, FsProperties, FsType},
     },
@@ -29,6 +29,7 @@ pub(crate) struct ConfigFs {
     sb: SuperBlock,
     root: Arc<dyn Inode>,
     fs_event_subscriber_stats: FsEventSubscriberStats,
+    vfs_rename_lock: VfsRenameLock,
 }
 
 // Magic number for `ConfigFs` (taken from Linux).
@@ -55,6 +56,7 @@ impl ConfigFs {
             sb,
             root: root_inode,
             fs_event_subscriber_stats: FsEventSubscriberStats::new(),
+            vfs_rename_lock: VfsRenameLock::new(),
         })
     }
 }
@@ -83,6 +85,10 @@ impl FileSystem for ConfigFs {
 
     fn fs_event_subscriber_stats(&self) -> &FsEventSubscriberStats {
         &self.fs_event_subscriber_stats
+    }
+
+    fn vfs_rename_lock(&self) -> &VfsRenameLock {
+        &self.vfs_rename_lock
     }
 }
 
