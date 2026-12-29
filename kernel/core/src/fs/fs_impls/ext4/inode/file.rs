@@ -1141,4 +1141,100 @@ mod test {
         file.read_direct_at(0, &mut writer).unwrap();
         assert_eq!(readback, base_data);
     }
+
+    #[ktest]
+    fn resize_page_cache_preserves_npages_invariant_and_rolls_back_on_eio() {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+
+        use crate::fs::ext4::fs::MountFlavor;
+
+        clocks::init_for_ktest();
+        for flavor in [MountFlavor::Ext2, MountFlavor::Ext4] {
+            let f = ExtFixtureBuilder::new(1, 256)
+                .with_mount_flavor(flavor)
+                .with_free_blocks(64, 64)
+                .with_free_inodes(1000, 1000)
+                .with_group0_used_dirs(1)
+                .build()
+                .unwrap();
+            let file = create_file(&f.root(), "resize_npages");
+            let mapping = file.inner.read().block_manager().unwrap().clone();
+            assert_eq!(mapping.npages(), 0);
+            assert_eq!(file.inner.read().page_cache().size(), 0);
+
+            // Normal unaligned growth, aligned growth, same-page resize, and shrink
+            // keep `block_manager.npages()` matched with `page_cache.size()`.
+            for new_size in [123, 3 * BLOCK_SIZE, 3 * BLOCK_SIZE - 17, BLOCK_SIZE + 5, 0] {
+                file.resize(new_size).unwrap();
+                let cache_size = file.inner.read().page_cache().size();
+                assert_eq!(cache_size, new_size.align_up(PAGE_SIZE));
+                assert_eq!(mapping.npages(), cache_size / PAGE_SIZE);
+            }
+
+            // Write an unaligned block and evict it so a later growth hits a cold
+            // tail-page read in `PageCache::resize` (`fill_zeros`).
+            let payload = [0x5au8; 100];
+            file.write_at(0, &mut VmReader::from(payload.as_slice()).to_fallible())
+                .unwrap();
+            file.sync_all().unwrap();
+            let Some(IoRange {
+                backing: Backing::Written { physical_start },
+                ..
+            }) = mapping.iter_io_ranges(0..1).unwrap().next().unwrap()
+            else {
+                panic!("expected written block 0");
+            };
+            let data_bid = physical_start as usize;
+
+            file.inner
+                .read()
+                .page_cache()
+                .evict_range(0..PAGE_SIZE)
+                .unwrap();
+            let observed = Arc::new(AtomicUsize::new(0));
+            let observed_in_io = observed.clone();
+            let mapping_in_io = mapping.clone();
+            f.disk.before_failed_read(move || {
+                observed_in_io.store(mapping_in_io.npages(), Ordering::Release);
+            });
+            f.disk.fail_read_block(Some(data_bid));
+            assert_errno!(file.resize(4 * PAGE_SIZE), Errno::EIO);
+            assert_eq!(observed.load(Ordering::Acquire), 4);
+            assert_eq!(file.file_size(), payload.len());
+            assert_eq!(file.inner.read().page_cache().size(), PAGE_SIZE);
+            assert_eq!(mapping.npages(), 1);
+            f.disk.fail_read_block(None);
+
+            // Simulate a prior failed directory or symlink growth where
+            // `page_cache.size()` is 2 pages while `file_size()` is still 100 bytes
+            // (`div_ceil` == 1). Failing a further growth must raise `npages` to 4
+            // before `fill_zeros` and then roll back to `page_cache.size() / PAGE_SIZE`
+            // (2), not `old_size_bytes.div_ceil(PAGE_SIZE)` (1).
+            let mut inner = file.inner.write();
+            inner
+                .resize_page_cache(2 * PAGE_SIZE, payload.len())
+                .unwrap();
+            assert_eq!(inner.file_size(), payload.len());
+            assert_eq!(inner.page_cache().size(), 2 * PAGE_SIZE);
+            assert_eq!(mapping.npages(), 2);
+
+            inner.page_cache().flush_range(0..PAGE_SIZE).unwrap();
+            inner.page_cache().evict_range(0..2 * PAGE_SIZE).unwrap();
+            observed.store(0, Ordering::Release);
+            let observed_in_io = observed.clone();
+            let mapping_in_io = mapping.clone();
+            f.disk.before_failed_read(move || {
+                observed_in_io.store(mapping_in_io.npages(), Ordering::Release);
+            });
+            f.disk.fail_read_block(Some(data_bid));
+            assert_errno!(
+                inner.resize_page_cache(4 * PAGE_SIZE, payload.len()),
+                Errno::EIO
+            );
+            assert_eq!(observed.load(Ordering::Acquire), 4);
+            assert_eq!(inner.page_cache().size(), 2 * PAGE_SIZE);
+            assert_eq!(mapping.npages(), 2);
+            f.disk.fail_read_block(None);
+        }
+    }
 }

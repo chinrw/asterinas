@@ -483,9 +483,24 @@ impl InodeInner {
         else {
             return Err(errno!(EINVAL, "inode has no data page cache"));
         };
-        page_cache.resize(new_size_bytes, old_size_bytes)?;
-        // Reset the npages to let the `PageCacheBackend` know the size of page cache.
-        block_manager.set_npages(new_size_bytes.div_ceil(PAGE_SIZE));
+        // Read the live cache capacity rather than `old_size_bytes` because
+        // failed directory or symlink growth can leave them out of sync.
+        let old_npages = page_cache.size() / PAGE_SIZE;
+        let new_npages = new_size_bytes.div_ceil(PAGE_SIZE);
+        if new_npages > old_npages {
+            // Raise `npages` before enlarging `Vmo::size` so concurrent faults
+            // and readahead runs admitted by the new capacity stay in bounds.
+            block_manager.set_npages(new_npages);
+            if let Err(err) = page_cache.resize(new_size_bytes, old_size_bytes) {
+                block_manager.set_npages(old_npages);
+                return Err(err);
+            }
+        } else {
+            // When shrinking or keeping the same page count, update `Vmo::size`
+            // before lowering `npages` so in-flight page-cache I/O stays in bounds.
+            page_cache.resize(new_size_bytes, old_size_bytes)?;
+            block_manager.set_npages(new_npages);
+        }
         Ok(())
     }
 
