@@ -378,6 +378,12 @@ impl BlockMapping {
         self.npages.store(npages, Ordering::Release);
     }
 
+    /// Returns the page-count bound enforced by page-cache I/O submission.
+    #[cfg(ktest)]
+    pub(super) fn npages(&self) -> usize {
+        self.npages.load(Ordering::Acquire)
+    }
+
     fn fs(&self) -> Result<Arc<Ext4>> {
         self.fs
             .upgrade()
