@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 
 #define _GNU_SOURCE
+#include <linux/memfd.h>
 #include <sys/mman.h>
 #include <sys/fcntl.h>
+#include <sys/resource.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include "../../common/test.h"
@@ -274,6 +277,144 @@ FN_TEST(mmap_flags)
 	TEST_ERRNO(mmap(NULL, PAGE_SIZE, PROT_READ | PROT_WRITE,
 			MAP_SHARED_VALIDATE | MAP_ANONYMOUS, -1, 0),
 		   EINVAL);
+}
+END_TEST()
+
+FN_TEST(sealed_memfd_fixed_replace_atomic)
+{
+	int sealed_fd;
+	int future_fd;
+	int unsealed_fd;
+	unsigned char *existing;
+
+	sealed_fd = TEST_SUCC(
+		memfd_create("sealed_fixed_replace", MFD_ALLOW_SEALING));
+	TEST_SUCC(ftruncate(sealed_fd, PAGE_SIZE));
+	TEST_SUCC(fcntl(sealed_fd, F_ADD_SEALS, F_SEAL_WRITE));
+
+	future_fd = TEST_SUCC(
+		memfd_create("sealed_future_replace", MFD_ALLOW_SEALING));
+	TEST_SUCC(ftruncate(future_fd, PAGE_SIZE));
+	TEST_SUCC(fcntl(future_fd, F_ADD_SEALS, F_SEAL_FUTURE_WRITE));
+
+	unsealed_fd = TEST_SUCC(
+		memfd_create("unsealed_noreplace", MFD_ALLOW_SEALING));
+	TEST_SUCC(ftruncate(unsealed_fd, PAGE_SIZE));
+
+	existing = TEST_RES(mmap(NULL, PAGE_SIZE * 2, PROT_READ | PROT_WRITE,
+				 MAP_PRIVATE | MAP_ANONYMOUS, -1, 0),
+			    _ret != MAP_FAILED);
+	existing[0] = 0x42;
+	existing[PAGE_SIZE] = 0x77;
+
+	TEST_ERRNO(mmap(existing, PAGE_SIZE, PROT_READ | PROT_WRITE,
+			MAP_SHARED | MAP_FIXED_NOREPLACE, sealed_fd, 0),
+		   EEXIST);
+	TEST_RES(existing[0], _ret == 0x42);
+
+	TEST_ERRNO(mmap(existing, PAGE_SIZE, PROT_READ | PROT_WRITE,
+			MAP_SHARED | MAP_FIXED, sealed_fd, 0),
+		   EPERM);
+	TEST_RES(existing[0], _ret == 0x42);
+
+	TEST_ERRNO(mmap(existing + PAGE_SIZE, PAGE_SIZE, PROT_READ | PROT_WRITE,
+			MAP_SHARED | MAP_FIXED, sealed_fd, 0),
+		   EPERM);
+	TEST_RES(existing[PAGE_SIZE], _ret == 0x77);
+
+	TEST_ERRNO(mmap(existing, PAGE_SIZE, PROT_READ | PROT_WRITE,
+			MAP_SHARED | MAP_FIXED, future_fd, 0),
+		   EPERM);
+	TEST_RES(existing[0], _ret == 0x42);
+
+	TEST_ERRNO(mmap(existing, PAGE_SIZE, PROT_READ | PROT_WRITE,
+			MAP_SHARED | MAP_FIXED_NOREPLACE, unsealed_fd, 0),
+		   EEXIST);
+	TEST_SUCC(fcntl(unsealed_fd, F_ADD_SEALS, F_SEAL_WRITE));
+
+	TEST_SUCC(munmap(existing, PAGE_SIZE * 2));
+	TEST_SUCC(close(unsealed_fd));
+	TEST_SUCC(close(future_fd));
+	TEST_SUCC(close(sealed_fd));
+}
+END_TEST()
+
+FN_TEST(memfd_rlimit_as_order_and_rollback)
+{
+	int sealed_fd;
+	int status = 0;
+	pid_t child;
+
+	sealed_fd = TEST_SUCC(
+		memfd_create("sealed_rlimit_order", MFD_ALLOW_SEALING));
+	TEST_SUCC(ftruncate(sealed_fd, PAGE_SIZE));
+	TEST_SUCC(fcntl(sealed_fd, F_ADD_SEALS, F_SEAL_WRITE));
+
+	child = TEST_SUCC(fork());
+	if (child == 0) {
+		const size_t limit = 64UL * 1024UL * 1024UL;
+		const size_t over = 128UL * 1024UL * 1024UL;
+		struct rlimit rl = { .rlim_cur = limit, .rlim_max = limit };
+		unsigned char *existing;
+		int noreplace_fd;
+		int plain_fd;
+		int fixed_fd;
+
+		existing = CHECK_WITH(mmap((void *)0x20000000UL, PAGE_SIZE,
+					   PROT_READ | PROT_WRITE,
+					   MAP_PRIVATE | MAP_ANONYMOUS |
+						   MAP_FIXED_NOREPLACE,
+					   -1, 0),
+				      _ret != MAP_FAILED);
+		existing[0] = 0x42;
+
+		CHECK(setrlimit(RLIMIT_AS, &rl));
+
+		CHECK_WITH(mmap(NULL, over, PROT_READ | PROT_WRITE, MAP_SHARED,
+				sealed_fd, 0),
+			   _ret == MAP_FAILED && errno == EPERM);
+		CHECK_WITH(mmap(existing, over, PROT_READ | PROT_WRITE,
+				MAP_SHARED | MAP_FIXED_NOREPLACE, sealed_fd, 0),
+			   _ret == MAP_FAILED && errno == EEXIST);
+
+		noreplace_fd = CHECK(memfd_create("unsealed_rl_noreplace",
+						  MFD_ALLOW_SEALING));
+		CHECK(ftruncate(noreplace_fd, PAGE_SIZE));
+		CHECK_WITH(mmap(existing, over, PROT_READ | PROT_WRITE,
+				MAP_SHARED | MAP_FIXED_NOREPLACE, noreplace_fd,
+				0),
+			   _ret == MAP_FAILED && errno == EEXIST);
+		CHECK(fcntl(noreplace_fd, F_ADD_SEALS, F_SEAL_WRITE));
+		CHECK(close(noreplace_fd));
+
+		plain_fd = CHECK(
+			memfd_create("unsealed_rl_plain", MFD_ALLOW_SEALING));
+		CHECK(ftruncate(plain_fd, PAGE_SIZE));
+		CHECK_WITH(mmap(NULL, over, PROT_READ | PROT_WRITE, MAP_SHARED,
+				plain_fd, 0),
+			   _ret == MAP_FAILED && errno == ENOMEM);
+		CHECK(fcntl(plain_fd, F_ADD_SEALS, F_SEAL_WRITE));
+		CHECK(close(plain_fd));
+
+		fixed_fd = CHECK(
+			memfd_create("unsealed_rl_fixed", MFD_ALLOW_SEALING));
+		CHECK(ftruncate(fixed_fd, PAGE_SIZE));
+		CHECK_WITH(mmap(existing, over, PROT_READ | PROT_WRITE,
+				MAP_SHARED | MAP_FIXED, fixed_fd, 0),
+			   _ret == MAP_FAILED && errno == ENOMEM);
+		CHECK_WITH(existing[0], _ret == 0x42);
+		CHECK(fcntl(fixed_fd, F_ADD_SEALS, F_SEAL_WRITE));
+		CHECK(close(fixed_fd));
+
+		CHECK(munmap(existing, PAGE_SIZE));
+		CHECK(close(sealed_fd));
+		_exit(0);
+	}
+
+	TEST_RES(waitpid(child, &status, 0), _ret == child &&
+						     WIFEXITED(status) &&
+						     WEXITSTATUS(status) == 0);
+	TEST_SUCC(close(sealed_fd));
 }
 END_TEST()
 

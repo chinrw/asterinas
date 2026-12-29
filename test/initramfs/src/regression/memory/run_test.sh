@@ -8,6 +8,7 @@ set -e
 ./mmap/mmap_and_mprotect
 ./mmap/mmap_and_mremap
 ./mmap/mmap_beyond_the_file
+./mmap/mmap_concurrent_pwrite
 ./mmap/mmap_err
 ./mmap/mmap_holes
 ./mmap/mmap_readahead
