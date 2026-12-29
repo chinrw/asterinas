@@ -266,6 +266,58 @@ impl<'a, 'b> VmarMapOptions<'a, 'b> {
             handle_page_faults_around,
         } = self;
 
+        // Reject `MAP_FIXED_NOREPLACE` conflicts before inspecting the backing
+        // object (matching Linux), dropping the read lock before acquiring any
+        // inode or memfd-seal lock. Re-check under the write lock below.
+        if let VmarMapOffset::FixedNoReplace(map_to_addr) = offset {
+            parent
+                .inner
+                .read()
+                .check_free_region_exact(map_to_addr, map_size)?;
+        }
+
+        // Prepare the backing object before acquiring `parent.inner.write()` so
+        // inode and memfd-seal locks are never taken under the VMAR write lock.
+        // Declaring `mapped_mem` and `file` before `inner` ensures `inner`
+        // drops before them on allocation or limit failures.
+        let (mapped_mem, device_mappable) = match mappable {
+            Some(MappableObject::Vmo(vmo)) => {
+                let path = file.as_ref().map(|file| file.path());
+
+                if let Some(path) = path {
+                    debug_assert!(vmo == path.inode().page_cache().unwrap());
+                }
+
+                let is_writable_tracked = if let Some(path) = path
+                    && let Some(memfd_inode) = path.inode().downcast_ref::<MemfdInode>()
+                    && map_mode.is_shared()
+                    && may_perms.contains(VmPerms::MAY_WRITE)
+                {
+                    memfd_inode.check_writable(perms, &mut may_perms)?;
+                    true
+                } else {
+                    false
+                };
+
+                let mapped_mem =
+                    MappedMemory::Vmo(MappedVmo::new(vmo, vmo_offset, is_writable_tracked)?);
+                (mapped_mem, None)
+            }
+            Some(MappableObject::Device(mappable)) => {
+                if !map_mode.is_shared() {
+                    return Err(errno!(
+                        EINVAL,
+                        "private device mappings are not yet supported"
+                    ));
+                }
+
+                // Note that `MappedMemory::Anonymous` is temporary. This will
+                // be corrected in `VmMapping::populate_device` below.
+                (MappedMemory::Anonymous, Some(mappable))
+            }
+            None => (MappedMemory::Anonymous, None),
+        };
+
         let mut inner = parent.inner.write();
 
         inner
@@ -323,45 +375,6 @@ impl<'a, 'b> VmarMapOptions<'a, 'b> {
                 }
             }
             VmarMapOffset::Any => inner.alloc_free_region(map_size, align)?.start,
-        };
-
-        // Parse the `Mappable` and prepare the `MappedMemory`.
-        let (mapped_mem, device_mappable) = match mappable {
-            Some(MappableObject::Vmo(vmo)) => {
-                let path = file.as_ref().map(|file| file.path());
-
-                if let Some(path) = path {
-                    debug_assert!(vmo == path.inode().page_cache().unwrap());
-                }
-
-                let is_writable_tracked = if let Some(path) = path
-                    && let Some(memfd_inode) = path.inode().downcast_ref::<MemfdInode>()
-                    && map_mode.is_shared()
-                    && may_perms.contains(VmPerms::MAY_WRITE)
-                {
-                    memfd_inode.check_writable(perms, &mut may_perms)?;
-                    true
-                } else {
-                    false
-                };
-
-                let mapped_mem =
-                    MappedMemory::Vmo(MappedVmo::new(vmo, vmo_offset, is_writable_tracked)?);
-                (mapped_mem, None)
-            }
-            Some(MappableObject::Device(mappable)) => {
-                if !map_mode.is_shared() {
-                    return Err(errno!(
-                        EINVAL,
-                        "private device mappings are not yet supported"
-                    ));
-                }
-
-                // Note that `MappedMemory::Anonymous` is temporary. This will
-                // be corrected in `VmMapping::populate_device` below.
-                (MappedMemory::Anonymous, Some(mappable))
-            }
-            None => (MappedMemory::Anonymous, None),
         };
 
         // Build the mapping.

@@ -354,10 +354,10 @@ impl VmarInner {
         sum_overlap_size
     }
 
-    /// Allocates a free region for mapping with a specific offset and size.
+    /// Checks whether the exact range `[offset, offset + size)` is unoccupied.
     ///
-    /// If the provided range is already occupied, return an error.
-    fn alloc_free_region_exact(&mut self, offset: Vaddr, size: usize) -> Result<Range<Vaddr>> {
+    /// Returns `EEXIST` if any existing mapping intersects the range.
+    fn check_free_region_exact(&self, offset: Vaddr, size: usize) -> Result<()> {
         if self
             .vm_mappings
             .find(&(offset..offset + size))
@@ -370,6 +370,14 @@ impl VmarInner {
             ));
         }
 
+        Ok(())
+    }
+
+    /// Allocates a free region for mapping with a specific offset and size.
+    ///
+    /// If the provided range is already occupied, return an error.
+    fn alloc_free_region_exact(&mut self, offset: Vaddr, size: usize) -> Result<Range<Vaddr>> {
+        self.check_free_region_exact(offset, size)?;
         Ok(offset..(offset + size))
     }
 
