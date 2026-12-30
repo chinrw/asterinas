@@ -43,7 +43,7 @@ use crate::{
         file::{AccessMode, InodeMode, InodeType, PerOpenFileOps, StatusFlags, mkmod},
         utils::NAME_MAX,
         vfs::{
-            file_system::{FileSystem, FsEventSubscriberStats, SuperBlock},
+            file_system::{FileSystem, FsEventSubscriberStats, SuperBlock, VfsRenameLock},
             inode::{Extension, FileOps, Inode, Metadata},
             path::Dentry,
         },
@@ -69,6 +69,7 @@ pub(crate) struct NaivePseudoFs {
     root: Arc<dyn Inode>,
     inode_allocator: AtomicU64,
     fs_event_subscriber_stats: FsEventSubscriberStats,
+    vfs_rename_lock: VfsRenameLock,
 }
 
 impl FileSystem for NaivePseudoFs {
@@ -95,6 +96,10 @@ impl FileSystem for NaivePseudoFs {
 
     fn fs_event_subscriber_stats(&self) -> &FsEventSubscriberStats {
         &self.fs_event_subscriber_stats
+    }
+
+    fn vfs_rename_lock(&self) -> &VfsRenameLock {
+        &self.vfs_rename_lock
     }
 }
 
@@ -125,6 +130,7 @@ impl NaivePseudoFs {
                 )),
                 inode_allocator: AtomicU64::new(ROOT_INO + 1),
                 fs_event_subscriber_stats: FsEventSubscriberStats::new(),
+                vfs_rename_lock: VfsRenameLock::new(),
             })
         })
     }

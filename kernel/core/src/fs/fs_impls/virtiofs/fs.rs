@@ -16,7 +16,7 @@ use crate::{
         pseudofs::AnonDeviceId,
         utils::NAME_MAX,
         vfs::{
-            file_system::{FileSystem, FsEventSubscriberStats, SuperBlock},
+            file_system::{FileSystem, FsEventSubscriberStats, SuperBlock, VfsRenameLock},
             inode::Inode,
             registry::{FsCache, FsCreationCtx, FsProperties, FsType},
         },
@@ -87,6 +87,7 @@ pub(super) struct VirtioFs {
     /// Writeback errors shared by all inode page caches on this instance.
     fs_error_record: Arc<ErrorRecord>,
     fs_event_subscriber_stats: FsEventSubscriberStats,
+    vfs_rename_lock: VfsRenameLock,
 }
 
 impl VirtioFs {
@@ -125,6 +126,7 @@ impl VirtioFs {
                 inode_cache,
                 fs_error_record,
                 fs_event_subscriber_stats: FsEventSubscriberStats::new(),
+                vfs_rename_lock: VfsRenameLock::new(),
             }
         }))
     }
@@ -210,5 +212,9 @@ impl FileSystem for VirtioFs {
 
     fn fs_event_subscriber_stats(&self) -> &FsEventSubscriberStats {
         &self.fs_event_subscriber_stats
+    }
+
+    fn vfs_rename_lock(&self) -> &VfsRenameLock {
+        &self.vfs_rename_lock
     }
 }

@@ -20,7 +20,7 @@ use super::{
 use crate::{
     fs::{
         ext4::utils,
-        vfs::file_system::{AtomicFsFlags, FsEventSubscriberStats, FsFlags},
+        vfs::file_system::{AtomicFsFlags, FsEventSubscriberStats, FsFlags, VfsRenameLock},
     },
     process::{Gid, UserNamespace, credentials::capabilities::CapSet, posix_thread::AsPosixThread},
     security::lsm::hooks as lsm_hooks,
@@ -81,6 +81,7 @@ pub(super) struct Ext4 {
     flags: AtomicFsFlags,
     /// FS event stats for VFS.
     fs_event_subscriber_stats: FsEventSubscriberStats,
+    vfs_rename_lock: VfsRenameLock,
     /// Per-filesystem inode generation counter.
     next_generation: AtomicU32,
     /// Weak self reference for inode back-pointers.
@@ -220,6 +221,7 @@ impl Ext4 {
             mount_options,
             flags: AtomicFsFlags::new(flags),
             fs_event_subscriber_stats: FsEventSubscriberStats::new(),
+            vfs_rename_lock: VfsRenameLock::new(),
             next_generation: AtomicU32::new(utils::duration_to_ext2_secs(utils::now())),
             self_ref: weak_self.clone(),
             mount_flavor,
@@ -294,6 +296,11 @@ impl Ext4 {
     /// Returns the fs event subscriber stats.
     pub(super) fn fs_event_subscriber_stats(&self) -> &FsEventSubscriberStats {
         &self.fs_event_subscriber_stats
+    }
+
+    /// Returns the VFS rename lock.
+    pub(super) fn vfs_rename_lock(&self) -> &VfsRenameLock {
+        &self.vfs_rename_lock
     }
 
     /// Returns the root inode.

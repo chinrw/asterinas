@@ -13,7 +13,7 @@ use crate::{
         pseudofs::AnonDeviceId,
         utils::systree_inode::SysTreeInodeTy,
         vfs::{
-            file_system::{FileSystem, FsEventSubscriberStats, SuperBlock},
+            file_system::{FileSystem, FsEventSubscriberStats, SuperBlock, VfsRenameLock},
             inode::Inode,
             registry::{FsCreationCtx, FsProperties, FsType},
         },
@@ -26,6 +26,7 @@ pub(super) struct CgroupFs {
     _anon_device_id: AnonDeviceId,
     sb: SuperBlock,
     fs_event_subscriber_stats: FsEventSubscriberStats,
+    vfs_rename_lock: VfsRenameLock,
 }
 
 // Magic number for cgroupfs v2 (taken from Linux)
@@ -50,6 +51,7 @@ impl CgroupFs {
             _anon_device_id: anon_device_id,
             sb,
             fs_event_subscriber_stats: FsEventSubscriberStats::new(),
+            vfs_rename_lock: VfsRenameLock::new(),
         })
     }
 }
@@ -83,6 +85,10 @@ impl FileSystem for CgroupFs {
 
     fn fs_event_subscriber_stats(&self) -> &FsEventSubscriberStats {
         &self.fs_event_subscriber_stats
+    }
+
+    fn vfs_rename_lock(&self) -> &VfsRenameLock {
+        &self.vfs_rename_lock
     }
 }
 

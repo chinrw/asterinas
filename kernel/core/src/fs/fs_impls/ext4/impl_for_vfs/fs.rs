@@ -9,7 +9,7 @@ use crate::{
         fs_impls::ext4::{Ext4, super_block::MAGIC_NUM},
         utils::NAME_MAX,
         vfs::{
-            file_system::{FileSystem, FsEventSubscriberStats, FsFlags, SuperBlock},
+            file_system::{FileSystem, FsEventSubscriberStats, FsFlags, SuperBlock, VfsRenameLock},
             inode::Inode,
         },
     },
@@ -82,5 +82,9 @@ impl FileSystem for Ext4 {
 
     fn fs_event_subscriber_stats(&self) -> &FsEventSubscriberStats {
         self.fs_event_subscriber_stats()
+    }
+
+    fn vfs_rename_lock(&self) -> &VfsRenameLock {
+        self.vfs_rename_lock()
     }
 }

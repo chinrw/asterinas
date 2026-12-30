@@ -66,6 +66,13 @@ pub(crate) trait FileSystem: Any + Sync + Send {
 
     /// Returns the FS event subscriber stats of this file system.
     fn fs_event_subscriber_stats(&self) -> &FsEventSubscriberStats;
+
+    /// Returns the lock that serializes cross-directory VFS renames.
+    ///
+    /// The lock must belong exclusively to this file system instance.
+    /// Forwarding to a backing file system can cause a stacked file system
+    /// such as `overlayfs` to deadlock by acquiring the same lock twice.
+    fn vfs_rename_lock(&self) -> &VfsRenameLock;
 }
 
 impl dyn FileSystem {
@@ -226,5 +233,31 @@ impl FsEventSubscriberStats {
 
     pub(crate) fn has_any_subscribers(&self) -> bool {
         self.num_subscribers.load(Ordering::Acquire) > 0
+    }
+}
+
+/// A lock that serializes cross-directory VFS renames on one [`FileSystem`] instance.
+#[derive(Debug)]
+pub(crate) struct VfsRenameLock(Mutex<()>);
+
+/// A guard proving that a [`VfsRenameLock`] is held.
+#[clippy::has_significant_drop]
+#[must_use]
+pub(in crate::fs::vfs) struct VfsRenameGuard<'a>(MutexGuard<'a, ()>);
+
+impl VfsRenameLock {
+    pub(crate) const fn new() -> Self {
+        Self(Mutex::new(()))
+    }
+
+    pub(in crate::fs::vfs) fn lock(&self) -> VfsRenameGuard<'_> {
+        VfsRenameGuard(self.0.lock())
+    }
+}
+
+impl VfsRenameGuard<'_> {
+    /// Returns whether this guard holds `lock`.
+    pub(in crate::fs::vfs) fn is_lock(&self, lock: &VfsRenameLock) -> bool {
+        core::ptr::eq(MutexGuard::get_lock(&self.0), &lock.0)
     }
 }
