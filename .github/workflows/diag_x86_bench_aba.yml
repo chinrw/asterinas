@@ -1,0 +1,354 @@
+# SPDX-License-Identifier: MPL-2.0
+
+name: Diagnose x86-64 benchmark A/B/A (fork only)
+
+on:
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      force_scheme_check:
+        description: "Run SCHEME=iommu vs aster_scheme=null control even if A/B/A does not reproduce"
+        required: false
+        type: boolean
+        default: false
+      round_timeout_sec:
+        description: "Per-round outer timeout in seconds"
+        required: false
+        type: string
+        default: "2400"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: diag-x86-bench-aba-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  OLD_SHA: 7e0f2a14ff52457620948830f3c556787a7e1063
+  NEW_SHA: 9712aa12f34f022364dee30293bbc41bef15b5fc
+  IMAGE_REF: asterinas/kernel-dev@sha256:97d370e2260fec73f59d9ee02a128edb84141789248e4c1c4b18f05da8bf4e51
+  DIAG_DRIVER_SH: |
+    #!/usr/bin/env bash
+    # Serial A/B/A + SCHEME=iommu control driver running one isolated job container per round.
+    set -euo pipefail
+
+    RUNNER_TAG="${1:?runner tag required}"
+    ROUND_TIMEOUT="${ROUND_TIMEOUT_SEC:-2400}"
+    FORCE_SCHEME_CHECK="${FORCE_SCHEME_CHECK:-false}"
+    ANY_FAIL=0
+    WORK_BASE="${RUNNER_TEMP}/diag-x86-bench-${RUNNER_TAG}"
+    OUT_DIR="${WORK_BASE}/results"
+    WT_ROOT="${WORK_BASE}/worktrees"
+    GIT_COMMON_DIR="$(realpath "$(git rev-parse --git-common-dir)")"
+
+    mkdir -p "$OUT_DIR" "$WT_ROOT"
+
+    # Pull pinned digest and verify KVM/TAP/vhost-net prerequisites without silent fallback.
+    docker pull "$IMAGE_REF"
+
+    {
+      echo "timestamp_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+      echo "runner_tag=${RUNNER_TAG}"
+      echo "runner_name=${RUNNER_NAME:-unknown}"
+      echo "hostname=$(hostname)"
+      echo "uname=$(uname -a)"
+      echo "image_ref=${IMAGE_REF}"
+      echo "uptime=$(uptime)"
+      echo "kvm_dev=$(ls -l /dev/kvm 2>&1 || echo MISSING)"
+      echo "tun_dev=$(ls -l /dev/net/tun 2>&1 || echo MISSING)"
+      echo "vhost_net_dev=$(ls -l /dev/vhost-net 2>&1 || echo MISSING)"
+      echo "--- lscpu ---"
+      lscpu | grep -E 'Architecture|Model name|Vendor ID|CPU\(s\)|On-line|Thread|Core|Socket|Virtualization|Hypervisor' || true
+      echo "--- lsmod (kvm/vhost/tun) ---"
+      grep -E '^(kvm|vhost|tun)' /proc/modules || echo "none"
+      echo "--- df -h ---"
+      df -h / "$RUNNER_TEMP" || true
+      echo "--- docker image inspect ---"
+      docker image inspect --format 'Id={{.Id}} RepoDigests={{.RepoDigests}}' "$IMAGE_REF" || true
+      echo "--- container qemu version ---"
+      docker run --rm "$IMAGE_REF" qemu-system-x86_64 --version | head -n 1 || true
+    } | tee "${OUT_DIR}/preflight.txt"
+
+    if [[ ! -e /dev/kvm || ! -e /dev/net/tun || ! -e /dev/vhost-net ]]; then
+      echo "PREFLIGHT_BLOCKED: missing /dev/kvm, /dev/net/tun, or /dev/vhost-net; refusing TCG or VHOST=off fallback." | tee -a "${OUT_DIR}/preflight.txt"
+      exit 1
+    fi
+
+    # Ensure both exact upstream SHAs exist in local object store and create clean detached worktrees.
+    for sha in "$OLD_SHA" "$NEW_SHA"; do
+      git cat-file -e "${sha}^{commit}" 2>/dev/null || git fetch --no-tags origin "$sha"
+    done
+
+    WT_OLD="${WT_ROOT}/wt-old-${OLD_SHA:0:10}"
+    WT_NEW="${WT_ROOT}/wt-new-${NEW_SHA:0:10}"
+    git worktree add --detach "$WT_OLD" "$OLD_SHA"
+    git worktree add --detach "$WT_NEW" "$NEW_SHA"
+
+    # Build proxy env flags for runners behind an HTTP/HTTPS proxy (e.g. self-hosted nixos-ci).
+    PROXY_DOCKER_ARGS=()
+    for var in HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy; do
+      if [[ -n "${!var:-}" ]]; then
+        PROXY_DOCKER_ARGS+=(-e "${var}=${!var}")
+      fi
+    done
+
+    extract_raw_metrics() {
+      local bench="$1"
+      local log_file="$2"
+      python3 - "$bench" "$log_file" <<'PY'
+    import re, sys
+
+    bench, path = sys.argv[1], sys.argv[2]
+    text = re.sub(r"\x1b\[[0-9;]*[mK]", "", open(path, errors="replace").read())
+
+    if bench.startswith("redis/"):
+        vals = re.findall(r"throughput summary:\s*([\d.]+)\s+requests per second", text)
+        unit = "req/s"
+    elif bench.startswith("memcached/"):
+        vals = re.findall(r"Run time:\s*[\d.]+s\s+Ops:\s*\d+\s+TPS:\s*(\d+)", text)
+        unit = "TPS"
+    elif bench.startswith("nginx/"):
+        vals = re.findall(r"Transfer rate:\s*([\d.]+)\s+\[Kbytes/sec\]", text)
+        unit = "KB/s"
+    elif bench.startswith("iperf3/"):
+        vals = re.findall(
+            r"0\.00-10\.\d+\s+sec\s+[\d.]+\s+\w+Bytes\s+([\d.]+)\s+Mbits/sec[^\n]*sender\n[^\n]*receiver",
+            text,
+        )
+        unit = "Mbps"
+    else:
+        vals, unit = [], "raw"
+
+    ast = vals[0] if len(vals) >= 1 else "N/A"
+    lin = vals[1] if len(vals) >= 2 else "N/A"
+    print(f"{ast}|{lin}|{unit}")
+    PY
+    }
+
+    # Run one benchmark round inside a fresh isolated job container (never --pid=host) with outer timeout.
+    run_round() {
+      local rnum="$1"
+      local label="$2"
+      local bench="$3"
+      local wt="$4"
+      local sha
+      sha="$(git -C "$wt" rev-parse HEAD)"
+      local rdir="${OUT_DIR}/round-${rnum}-${label}-${sha:0:10}"
+      mkdir -p "$rdir"
+
+      local cname="diag-${RUNNER_TAG}-r${rnum}-${label}-$$"
+      {
+        echo "round=${rnum}"
+        echo "label=${label}"
+        echo "benchmark=${bench}"
+        echo "sha=${sha}"
+        echo "worktree=${wt}"
+        echo "runner_tag=${RUNNER_TAG}"
+        echo "runner_name=${RUNNER_NAME:-unknown}"
+        echo "hostname=$(hostname)"
+        echo "image_ref=${IMAGE_REF}"
+        echo "pid_namespace=isolated_container_default"
+        echo "round_timeout_sec=${ROUND_TIMEOUT}"
+        echo "host_uptime_before=$(uptime)"
+      } >"${rdir}/meta.txt"
+
+      local inner_script
+      inner_script=$(cat <<'EOS'
+    set -euo pipefail
+    BENCH="$1"
+    WT="$2"
+    GIT_DIR_SAFE="$3"
+    echo "=== Container Env ==="
+    date -u +%Y-%m-%dT%H:%M:%SZ
+    uname -a
+    qemu-system-x86_64 --version | head -n 1
+    ls -l /dev/kvm /dev/net/tun /dev/vhost-net
+    git config --global --add safe.directory "$WT"
+    git config --global --add safe.directory "$GIT_DIR_SAFE"
+    git rev-parse HEAD
+    rm -f result_*.json
+
+    # Sample TAP counters, live QEMU cmdlines, and thread schedstat while QEMU runs.
+    (
+      while true; do
+        qpids="$(pgrep -x qemu-system-x86_64 2>/dev/null || true)"
+        if [[ -n "$qpids" ]]; then
+          echo "=== $(date -u +%Y-%m-%dT%H:%M:%S.%3NZ) ==="
+          ip -s link show 2>/dev/null | grep -A5 -E 'tap[0-9]|br0' || true
+          for qpid in $qpids; do
+            cfile="/out/qemu_cmdline_pid${qpid}.txt"
+            if [[ ! -f "$cfile" && -r "/proc/${qpid}/cmdline" ]]; then
+              tr '\0' '\n' <"/proc/${qpid}/cmdline" >"$cfile" 2>/dev/null || true
+            fi
+            echo "qemu_pid=${qpid} schedstat=$(cat "/proc/${qpid}/schedstat" 2>/dev/null || echo na)"
+            for tid in /proc/"${qpid}"/task/*; do
+              [[ -d "$tid" ]] || continue
+              echo "  tid=$(basename "$tid") comm=$(cat "$tid/comm" 2>/dev/null) schedstat=$(cat "$tid/schedstat" 2>/dev/null)"
+            done
+          done
+        fi
+        sleep 1
+      done
+    ) >/out/container_sample.log 2>&1 &
+    SAMPLER_PID=$!
+    trap 'kill "$SAMPLER_PID" 2>/dev/null || true' EXIT
+
+    make install_osdk
+    bash test/initramfs/src/benchmark/bench_linux_and_aster.sh "$BENCH" x86-64
+    cp -a result_*.json /out/ 2>/dev/null || true
+    EOS
+    )
+
+      echo "::group::Round ${rnum} (${label} / ${bench} / ${sha:0:10})"
+      local rc=0
+      timeout --signal=TERM --kill-after=30 "$ROUND_TIMEOUT" \
+        docker run --rm --privileged \
+          --name "$cname" \
+          ${PROXY_DOCKER_ARGS[@]+"${PROXY_DOCKER_ARGS[@]}"} \
+          -v /dev:/dev \
+          -v "${GIT_COMMON_DIR}:${GIT_COMMON_DIR}:ro" \
+          -v "${wt}:${wt}" \
+          -v "${rdir}:/out" \
+          -w "$wt" \
+          "$IMAGE_REF" bash -c "$inner_script" -- "$bench" "$wt" "$GIT_COMMON_DIR" \
+          2>&1 | tee "${rdir}/bench.log" || rc=${PIPESTATUS[0]}
+      echo "::endgroup::"
+
+      docker rm -f "$cname" >/dev/null 2>&1 || true
+      [[ "$rc" -eq 0 ]] || ANY_FAIL=1
+      {
+        echo "host_uptime_after=$(uptime)"
+        echo "exit_code=${rc}"
+      } >>"${rdir}/meta.txt"
+
+      local parsed ast lin unit
+      parsed="$(extract_raw_metrics "$bench" "${rdir}/bench.log")"
+      IFS='|' read -r ast lin unit <<<"$parsed"
+      echo "| ${rnum} | ${label} | \`${bench}\` | \`${sha:0:10}\` | ${RUNNER_NAME:-$RUNNER_TAG} | ${rc} | ${ast} | ${lin} | ${unit} |" >>"${OUT_DIR}/summary.md"
+      printf '%s|%s|%s\n' "$ast" "$lin" "$rc" >"${rdir}/parsed.txt"
+    }
+
+    {
+      echo "## ${RUNNER_TAG} (${RUNNER_NAME:-unknown} / $(hostname))"
+      echo ""
+      echo "| Round | Label | Benchmark | SHA | Runner | Exit | Asterinas | Linux | Unit |"
+      echo "| --- | --- | --- | --- | --- | ---: | ---: | ---: | --- |"
+    } >"${OUT_DIR}/summary.md"
+
+    # Stage 1: Serial Old -> New -> Old A/B/A on redis/get_100k_conc20_rps.
+    run_round 01 old-iommu redis/get_100k_conc20_rps "$WT_OLD"
+    run_round 02 new-iommu redis/get_100k_conc20_rps "$WT_NEW"
+    run_round 03 old-iommu redis/get_100k_conc20_rps "$WT_OLD"
+
+    # Stage 1b: Symmetric high-trigger probe on iperf3/udp_virtio_bw_tx (reuses compiled targets).
+    run_round 04 new-iommu iperf3/udp_virtio_bw_tx "$WT_NEW"
+    run_round 05 old-iommu iperf3/udp_virtio_bw_tx "$WT_OLD"
+
+    r1="$(cat "${OUT_DIR}/round-01-old-iommu-${OLD_SHA:0:10}/parsed.txt")"
+    r2="$(cat "${OUT_DIR}/round-02-new-iommu-${NEW_SHA:0:10}/parsed.txt")"
+    r3="$(cat "${OUT_DIR}/round-03-old-iommu-${OLD_SHA:0:10}/parsed.txt")"
+    r4="$(cat "${OUT_DIR}/round-04-new-iommu-${NEW_SHA:0:10}/parsed.txt")"
+    r5="$(cat "${OUT_DIR}/round-05-old-iommu-${OLD_SHA:0:10}/parsed.txt")"
+
+    # Decide whether Stage 2 (SCHEME=iommu vs aster_scheme=null control) should trigger.
+    should_run_scheme_check="$(python3 - "$r1" "$r2" "$r3" "$r4" "$r5" "$FORCE_SCHEME_CHECK" <<'PY'
+    import sys
+    r1, r2, r3, r4, r5, force = sys.argv[1:7]
+    def val(s):
+        try:
+            return float(s.split("|")[0])
+        except Exception:
+            return None
+    redis_vals = [v for v in (val(r1), val(r2), val(r3)) if v is not None]
+    udp_vals = [v for v in (val(r4), val(r5)) if v is not None]
+    trigger_redis = any(v < 60000.0 for v in redis_vals)
+    trigger_udp = any(v < 1000.0 for v in udp_vals)
+    if force.lower() == "true" or trigger_redis or trigger_udp:
+        print("yes")
+    else:
+        print("no")
+    PY
+    )"
+
+    if [[ "$should_run_scheme_check" == "yes" ]]; then
+      # Free wt-old target before building temporary aster_scheme=null copy on space-constrained runners.
+      docker run --rm -v "${WT_OLD}:/wt" "$IMAGE_REF" rm -rf /wt/target || true
+
+      WT_NULL="${WT_ROOT}/wt-scheme-null-${NEW_SHA:0:10}"
+      git worktree add --detach "$WT_NULL" "$NEW_SHA"
+
+      for b in redis/get_100k_conc20_rps iperf3/udp_virtio_bw_tx; do
+        ypath="${WT_NULL}/test/initramfs/src/benchmark/${b}/bench_result.yaml"
+        python3 - "$ypath" <<'PY'
+    import re, sys
+    path = sys.argv[1]
+    text = open(path).read()
+    if re.search(r"(?m)^\s*aster_scheme\s*:", text):
+        text = re.sub(r"(?m)^(\s*aster_scheme\s*:).*$", r"\1 null", text)
+    elif re.search(r"(?m)^runtime_config\s*:", text):
+        text = re.sub(r"(?m)^(runtime_config\s*:[^\n]*\n)", r"\1  aster_scheme: null\n", text, count=1)
+    else:
+        if not text.endswith("\n"):
+            text += "\n"
+        text += "\nruntime_config:\n  aster_scheme: null\n"
+    open(path, "w").write(text)
+    PY
+      done
+
+      git -C "$WT_NULL" diff >"${OUT_DIR}/temp_scheme_null.patch"
+      (
+        cd "$WT_NEW"
+        SMP=1 MEM=8G ENABLE_KVM=1 RELEASE_LTO=1 NETDEV=tap VHOST=on ./tools/qemu_args.sh iommu | tr ' ' '\n' >"${OUT_DIR}/qemu_args_iommu.txt"
+        SMP=1 MEM=8G ENABLE_KVM=1 RELEASE_LTO=1 NETDEV=tap VHOST=on ./tools/qemu_args.sh normal | tr ' ' '\n' >"${OUT_DIR}/qemu_args_normal.txt"
+        diff -u "${OUT_DIR}/qemu_args_iommu.txt" "${OUT_DIR}/qemu_args_normal.txt" >"${OUT_DIR}/qemu_args.diff" || true
+      )
+
+      run_round 06 new-scheme-null redis/get_100k_conc20_rps "$WT_NULL"
+      run_round 07 new-scheme-null iperf3/udp_virtio_bw_tx "$WT_NULL"
+    else
+      echo "" >>"${OUT_DIR}/summary.md"
+      echo "_Stage 2 (aster_scheme: null) skipped: none of rounds 01-05 reproduced slow throughput._" >>"${OUT_DIR}/summary.md"
+    fi
+
+    cat "${OUT_DIR}/summary.md"
+    cat "${OUT_DIR}/summary.md" >>"$GITHUB_STEP_SUMMARY"
+    [[ "$ANY_FAIL" -eq 0 ]]
+
+jobs:
+  aba-ubuntu-hosted:
+    if: github.repository == 'chinrw/asterinas'
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - name: Free host disk space and probe vhost_net
+        run: |
+          sudo rm -rf /usr/lib/google-cloud-sdk /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup || true
+          if [[ ! -e /dev/vhost-net ]]; then
+            sudo modprobe vhost_net || true
+          fi
+          df -h /
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 100
+      - name: Run serial A/B/A on ubuntu-latest
+        env:
+          FORCE_SCHEME_CHECK: ${{ inputs.force_scheme_check || false }}
+          ROUND_TIMEOUT_SEC: ${{ inputs.round_timeout_sec || '2400' }}
+        run: bash -c "$DIAG_DRIVER_SH" -- ubuntu-hosted
+      - name: Fix artifact ownership for upload
+        if: always()
+        run: |
+          WORK_BASE="${RUNNER_TEMP}/diag-x86-bench-ubuntu-hosted"
+          if [[ -d "${WORK_BASE}/results" ]]; then
+            docker run --rm -v "${WORK_BASE}/results:/res" "$IMAGE_REF" chown -R "$(id -u):$(id -g)" /res || true
+          fi
+      - name: Upload diagnostic artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diag-x86-bench-ubuntu-hosted-${{ github.run_id }}
+          path: ${{ runner.temp }}/diag-x86-bench-ubuntu-hosted/results
+          if-no-files-found: warn
